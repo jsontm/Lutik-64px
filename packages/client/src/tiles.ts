@@ -1,5 +1,13 @@
 import type { TileType } from '@lutik/shared';
 import { upgradeSpriteHD, upgradeTileTo64HD } from './hdPixelPipeline';
+import {
+  buildCurbedGrassOverStone64,
+  buildDirt64Variants,
+  buildGrass64Variants,
+  buildOrganicEdges64,
+  buildStone64Variants,
+  buildWater64Frames
+} from './tilesFloor64';
 import { fillPixelEllipse, hash2d, makeCanvas, px } from './pixelArt';
 
 /** Shared warm espresso-charcoal ink matching Heroes, NPCs, Cottages, and Fences. */
@@ -1071,21 +1079,11 @@ function buildIceVariants(): HTMLCanvasElement[] {
 export function buildTileAtlas(): TileAtlas {
   const hdList = (list: HTMLCanvasElement[], kind: Parameters<typeof upgradeTileTo64HD>[1]): HTMLCanvasElement[] =>
     list.map((c, idx) => upgradeTileTo64HD(c, kind, idx));
-  const hdEdges = (e: EdgeOverlaySet): EdgeOverlaySet => ({
-    n: upgradeTileTo64HD(e.n, 'edge', 1),
-    s: upgradeTileTo64HD(e.s, 'edge', 2),
-    e: upgradeTileTo64HD(e.e, 'edge', 3),
-    w: upgradeTileTo64HD(e.w, 'edge', 4),
-    nw: upgradeTileTo64HD(e.nw, 'edge', 5),
-    ne: upgradeTileTo64HD(e.ne, 'edge', 6),
-    sw: upgradeTileTo64HD(e.sw, 'edge', 7),
-    se: upgradeTileTo64HD(e.se, 'edge', 8)
-  });
 
-  const grass = hdList(buildGrassVariants(), 'grass');
-  const path = hdList(buildDirtVariants(), 'path');
-  const stone = hdList(buildStoneVariants(), 'stone');
-  const waterFrames = hdList(buildWaterFrames(), 'water');
+  const grass = buildGrass64Variants();
+  const path = buildDirt64Variants();
+  const stone = buildStone64Variants();
+  const waterFrames = buildWater64Frames();
   const bridge = hdList(buildBridgeVariants(), 'generic');
   const fountainFrames = hdList(buildFountainFrames(), 'fountain');
   const wall = hdList(buildDungeonWallVariants(), 'stone');
@@ -1118,11 +1116,11 @@ export function buildTileAtlas(): TileAtlas {
     ['ice', ice]
   ]);
 
-  // Soft natural transitions using matching calm meadow green, warm packed earth, and stone mortar tones
-  const grassOverDirt = hdEdges(buildScallopedEdges('#4e7d2e', '#3b6321', '#699e3c', '#634126', 3, '#588c31'));
-  const grassOverStone = hdEdges(buildScallopedEdges('#4e7d2e', '#3b6321', '#679c3a', '#403932', 2, '#558730'));
-  const dirtOverStone = hdEdges(buildScallopedEdges('#8c623e', '#785233', '#9c7049', '#574f46', 2));
-  const bankOverWater = hdEdges(buildScallopedEdges('#6e4a2c', '#4f321c', '#4e7d2e', '#1a4261', 3));
+  // Native 64x64 dressed limestone curbstones (Valenhold lawns) & organic curved turf overhangs!
+  const grassOverDirt = buildOrganicEdges64('#4f8031', '#396122', '#73ab42', '#613f24', 10, '#5a8f36');
+  const grassOverStone = buildCurbedGrassOverStone64();
+  const dirtOverStone = buildOrganicEdges64('#916742', '#755031', '#ab7e54', '#5c544a', 7);
+  const bankOverWater = buildOrganicEdges64('#6e4a2c', '#4d311b', '#4f8031', '#1a4261', 9);
 
   return {
     variants,

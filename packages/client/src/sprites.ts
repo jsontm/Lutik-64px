@@ -1,5 +1,6 @@
 import type { ClassId, TileType } from '@lutik/shared';
 import { upgradeOutlinedSpriteHD } from './hdPixelPipeline';
+import { drawNpc96 } from './npcSprites96';
 import { applyPixelOutline, fillPixelEllipse, makeCanvas, px } from './pixelArt';
 import { buildSceneryAtlas, type SceneryAtlas } from './scenery';
 import { buildTileAtlas, type TileAtlas } from './tiles';
@@ -1461,7 +1462,7 @@ export function renderNpcSprite48(role: NpcSpriteRole, pose: NpcPose = 'idle0'):
   const key = `${role}:${pose}`;
   const cached = standaloneNpcSpriteCache.get(key);
   if (cached) return cached;
-  const sprite = upgradeOutlinedSpriteHD(drawNpc48(role, pose), '#1c140f', 0.8);
+  const sprite = drawNpc96(role, pose);
   standaloneNpcSpriteCache.set(key, sprite);
   return sprite;
 }
@@ -4700,13 +4701,14 @@ export class SpriteAtlas {
       'instructor_ranger',
       'stylist',
       'pet_keeper',
-      'librarian'
+      'librarian',
+      'sea_captain'
     ];
     const npcPoses: NpcPose[] = ['idle0', 'idle1', 'blink', 'work0', 'work1', 'walkL', 'walkR'];
     for (const role of npcRoles) {
       const baseKey = `npc_${role}`;
       for (const pose of npcPoses) {
-        const canvas = upgradeOutlinedSpriteHD(drawNpc48(role, pose), '#1c140f', 0.8);
+        const canvas = drawNpc96(role, pose);
         if (pose === 'idle0') {
           this._npcs.set(baseKey, canvas);
         }

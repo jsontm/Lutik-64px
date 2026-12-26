@@ -2318,7 +2318,26 @@ function getBasePoseMetrics(pose: CharacterPose): PoseMetrics {
       return {
         dip: 0,
         shiftX: 0,
-        twist: -1,
+        twist: 0,
+        capeFlare: 2,
+        isAttackPose: false,
+        isWideLunge: false,
+        isDeepPoke: false,
+        isCrouch: false,
+        isKneel: false,
+        isLeap: false,
+        isBackView: false,
+        isTwoHand: false,
+        armBehind: false,
+        shieldPos: 'side',
+        weaponAngleDeg: -66,
+        weaponGlint: false
+      };
+    case 'downL':
+      return {
+        dip: 1,
+        shiftX: 0,
+        twist: 0,
         capeFlare: 2,
         isAttackPose: false,
         isWideLunge: false,
@@ -2333,28 +2352,9 @@ function getBasePoseMetrics(pose: CharacterPose): PoseMetrics {
         weaponAngleDeg: -68,
         weaponGlint: false
       };
-    case 'downL':
-      return {
-        dip: 1,
-        shiftX: 0,
-        twist: -1,
-        capeFlare: 3,
-        isAttackPose: false,
-        isWideLunge: false,
-        isDeepPoke: false,
-        isCrouch: false,
-        isKneel: false,
-        isLeap: false,
-        isBackView: false,
-        isTwoHand: false,
-        armBehind: false,
-        shieldPos: 'side',
-        weaponAngleDeg: -72,
-        weaponGlint: false
-      };
     case 'highL':
       return {
-        dip: -1,
+        dip: 0,
         shiftX: 0,
         twist: 0,
         capeFlare: 2,
@@ -2368,14 +2368,33 @@ function getBasePoseMetrics(pose: CharacterPose): PoseMetrics {
         isTwoHand: false,
         armBehind: false,
         shieldPos: 'side',
-        weaponAngleDeg: -61,
+        weaponAngleDeg: -63,
         weaponGlint: false
       };
     case 'strideR':
       return {
         dip: 0,
         shiftX: 0,
-        twist: 1,
+        twist: 0,
+        capeFlare: 2,
+        isAttackPose: false,
+        isWideLunge: false,
+        isDeepPoke: false,
+        isCrouch: false,
+        isKneel: false,
+        isLeap: false,
+        isBackView: false,
+        isTwoHand: false,
+        armBehind: false,
+        shieldPos: 'side',
+        weaponAngleDeg: -62,
+        weaponGlint: false
+      };
+    case 'downR':
+      return {
+        dip: 1,
+        shiftX: 0,
+        twist: 0,
         capeFlare: 2,
         isAttackPose: false,
         isWideLunge: false,
@@ -2390,28 +2409,9 @@ function getBasePoseMetrics(pose: CharacterPose): PoseMetrics {
         weaponAngleDeg: -60,
         weaponGlint: false
       };
-    case 'downR':
-      return {
-        dip: 1,
-        shiftX: 0,
-        twist: 1,
-        capeFlare: 3,
-        isAttackPose: false,
-        isWideLunge: false,
-        isDeepPoke: false,
-        isCrouch: false,
-        isKneel: false,
-        isLeap: false,
-        isBackView: false,
-        isTwoHand: false,
-        armBehind: false,
-        shieldPos: 'side',
-        weaponAngleDeg: -56,
-        weaponGlint: false
-      };
     case 'highR':
       return {
-        dip: -1,
+        dip: 0,
         shiftX: 0,
         twist: 0,
         capeFlare: 2,
@@ -2425,7 +2425,7 @@ function getBasePoseMetrics(pose: CharacterPose): PoseMetrics {
         isTwoHand: false,
         armBehind: false,
         shieldPos: 'side',
-        weaponAngleDeg: -67,
+        weaponAngleDeg: -65,
         weaponGlint: false
       };
     case 'pass':
@@ -3095,35 +3095,35 @@ function drawLegsAndBoots(
       drawArticulatedLeg(ctx, cx - 6, hipY, cx - 7, hipY + 3, cx - 7, GROUND_SOLE_Y - stagger, !pm.isBackView, fbBoot, legPal);
       drawArticulatedLeg(ctx, cx + 1, hipY, cx + 2, hipY + 3, cx + 2, GROUND_SOLE_Y, true, fbBoot, legPal);
     } else if (pose === 'strideL') {
-      // Frame 1 (Contact L): Left foot plants firmly down, Right boot lifts cleanly 2px!
+      // Frame 1 (Contact L): Left plants flat, Right begins natural gentle lift (-1px)
+      drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 3, cx - 6, GROUND_SOLE_Y, true, fbBoot, legPal);
+      drawArticulatedLeg(ctx, cx + 1, hipY, cx + 1, hipY + 3, cx + 1, GROUND_SOLE_Y - 1, false, fbBoot, legPal);
+    } else if (pose === 'downL') {
+      // Frame 2 (Weight-Accept L): Left absorbs weight, Right heel clears ground smoothly (-2px, no marching!)
       drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 3, cx - 6, GROUND_SOLE_Y, true, fbBoot, legPal);
       drawArticulatedLeg(ctx, cx + 1, hipY, cx + 1, hipY + 2, cx + 1, GROUND_SOLE_Y - 2, false, fbBoot, legPal);
-    } else if (pose === 'downL') {
-      // Frame 2 (Weight-Accept L): Left knee absorbs weight firmly on ground, Right heel lifts peak -3px!
-      drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 3, cx - 6, GROUND_SOLE_Y, true, fbBoot, legPal);
-      drawArticulatedLeg(ctx, cx + 1, hipY, cx + 1, hipY + 2, cx + 1, GROUND_SOLE_Y - 3, false, fbBoot, legPal);
     } else if (pose === 'passL' || pose === 'pass') {
-      // Frame 3 (Passing L): Left bears weight flat, Right swings through at -1px!
+      // Frame 3 (Passing L): Left supports flat, Right glides smoothly forward (-1px)
       drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 3, cx - 6, GROUND_SOLE_Y, true, fbBoot, legPal);
       drawArticulatedLeg(ctx, cx + 1, hipY, cx + 1, hipY + 3, cx + 1, GROUND_SOLE_Y - 1, false, fbBoot, legPal);
     } else if (pose === 'highL') {
-      // Frame 4 (Reach L): Right foot extends forward ready to plant, Left pushes off!
+      // Frame 4 (Reach L): Smooth weight transfer onto Right as Left finishes push-off
       drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 3, cx - 6, GROUND_SOLE_Y - 1, true, fbBoot, legPal);
       drawArticulatedLeg(ctx, cx + 1, hipY, cx + 1, hipY + 3, cx + 1, GROUND_SOLE_Y, true, fbBoot, legPal);
     } else if (pose === 'strideR') {
-      // Frame 5 (Contact R): Mirror — Left boot lifts cleanly 2px, Right foot plants firmly down!
-      drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 2, cx - 6, GROUND_SOLE_Y - 2, false, fbBoot, legPal);
+      // Frame 5 (Contact R): Mirror — Right plants flat, Left begins gentle lift (-1px)
+      drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 3, cx - 6, GROUND_SOLE_Y - 1, false, fbBoot, legPal);
       drawArticulatedLeg(ctx, cx + 1, hipY, cx + 1, hipY + 3, cx + 1, GROUND_SOLE_Y, true, fbBoot, legPal);
     } else if (pose === 'downR') {
-      // Frame 6 (Weight-Accept R): Right knee absorbs weight, Left heel lifts peak -3px!
-      drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 2, cx - 6, GROUND_SOLE_Y - 3, false, fbBoot, legPal);
+      // Frame 6 (Weight-Accept R): Right absorbs weight, Left clears ground smoothly (-2px)
+      drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 2, cx - 6, GROUND_SOLE_Y - 2, false, fbBoot, legPal);
       drawArticulatedLeg(ctx, cx + 1, hipY, cx + 1, hipY + 3, cx + 1, GROUND_SOLE_Y, true, fbBoot, legPal);
     } else if (pose === 'passR') {
-      // Frame 7 (Passing R): Mirror — Left swings through at -1px, Right bears weight flat!
+      // Frame 7 (Passing R): Mirror — Left glides smoothly forward (-1px), Right supports flat
       drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 3, cx - 6, GROUND_SOLE_Y - 1, false, fbBoot, legPal);
       drawArticulatedLeg(ctx, cx + 1, hipY, cx + 1, hipY + 3, cx + 1, GROUND_SOLE_Y, true, fbBoot, legPal);
     } else if (pose === 'highR') {
-      // Frame 8 (Reach R): Left foot reaches forward ready to plant, Right pushes off!
+      // Frame 8 (Reach R): Smooth weight transfer onto Left as Right finishes push-off
       drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 3, cx - 6, GROUND_SOLE_Y, true, fbBoot, legPal);
       drawArticulatedLeg(ctx, cx + 1, hipY, cx + 1, hipY + 3, cx + 1, GROUND_SOLE_Y - 1, true, fbBoot, legPal);
     } else {
@@ -3148,29 +3148,29 @@ function drawLegsAndBoots(
     const leadY = isNE ? GROUND_SOLE_Y - 1 : GROUND_SOLE_Y;
     const trailY = isNE ? GROUND_SOLE_Y : GROUND_SOLE_Y - 1;
     if (pose === 'strideL') {
-      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 1, hipY + 3, cx + 1, leadY, false, frontFootStyle, legPal);
-      drawArticulatedLeg(ctx, cx - 4, hipY, cx - 6, hipY + 3, cx - 7, trailY, true, 'pushoff', legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 1, hipY + 3, cx + 2, leadY, false, frontFootStyle, legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 5, hipY + 3, cx - 6, trailY, true, 'pushoff', legPal);
     } else if (pose === 'downL') {
       drawArticulatedLeg(ctx, cx - 3, hipY, cx - 1, hipY + 3, cx + 1, leadY, false, 'flat', legPal);
-      drawArticulatedLeg(ctx, cx - 4, hipY, cx - 5, hipY + 2, cx - 6, trailY - 1, true, 'lifted', legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 4, hipY + 3, cx - 5, trailY - 1, true, 'lifted', legPal);
     } else if (pose === 'passL' || pose === 'pass') {
-      drawArticulatedLeg(ctx, cx - 4, hipY, cx - 4, hipY + 3, cx - 4, GROUND_SOLE_Y, false, frontFootStyle, legPal);
-      drawArticulatedLeg(ctx, cx - 2, hipY, cx, hipY + 2, cx - 1, GROUND_SOLE_Y - 2, true, 'lifted', legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 3, hipY + 3, cx - 3, GROUND_SOLE_Y, false, frontFootStyle, legPal);
+      drawArticulatedLeg(ctx, cx - 2, hipY, cx - 1, hipY + 2, cx - 2, GROUND_SOLE_Y - 1, true, 'lifted', legPal);
     } else if (pose === 'highL') {
-      drawArticulatedLeg(ctx, cx - 4, hipY, cx - 5, hipY + 3, cx - 6, trailY, false, 'pushoff', legPal);
-      drawArticulatedLeg(ctx, cx - 1, hipY, cx + 1, hipY + 2, cx + 2, leadY - 1, true, frontFootStyle, legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 4, hipY + 3, cx - 5, trailY, false, 'pushoff', legPal);
+      drawArticulatedLeg(ctx, cx - 2, hipY, cx + 1, hipY + 2, cx + 2, leadY - 1, true, frontFootStyle, legPal);
     } else if (pose === 'strideR') {
-      drawArticulatedLeg(ctx, cx - 4, hipY, cx - 6, hipY + 3, cx - 7, trailY, false, 'pushoff', legPal);
-      drawArticulatedLeg(ctx, cx - 2, hipY, cx, hipY + 3, cx + 2, leadY, true, frontFootStyle, legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 5, hipY + 3, cx - 6, trailY, false, 'pushoff', legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 1, hipY + 3, cx + 2, leadY, true, frontFootStyle, legPal);
     } else if (pose === 'downR') {
-      drawArticulatedLeg(ctx, cx - 4, hipY, cx - 5, hipY + 2, cx - 6, trailY - 1, false, 'lifted', legPal);
-      drawArticulatedLeg(ctx, cx - 2, hipY, cx, hipY + 3, cx + 2, leadY, true, 'flat', legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 4, hipY + 3, cx - 5, trailY - 1, false, 'lifted', legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 1, hipY + 3, cx + 1, leadY, true, 'flat', legPal);
     } else if (pose === 'passR') {
-      drawArticulatedLeg(ctx, cx - 2, hipY, cx, hipY + 2, cx - 1, GROUND_SOLE_Y - 2, false, 'lifted', legPal);
-      drawArticulatedLeg(ctx, cx - 4, hipY, cx - 4, hipY + 3, cx - 4, GROUND_SOLE_Y, true, frontFootStyle, legPal);
+      drawArticulatedLeg(ctx, cx - 2, hipY, cx - 1, hipY + 2, cx - 2, GROUND_SOLE_Y - 1, false, 'lifted', legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 3, hipY + 3, cx - 3, GROUND_SOLE_Y, true, frontFootStyle, legPal);
     } else if (pose === 'highR') {
-      drawArticulatedLeg(ctx, cx - 1, hipY, cx + 1, hipY + 2, cx + 2, leadY - 1, false, frontFootStyle, legPal);
-      drawArticulatedLeg(ctx, cx - 4, hipY, cx - 5, hipY + 3, cx - 6, trailY, true, 'pushoff', legPal);
+      drawArticulatedLeg(ctx, cx - 2, hipY, cx + 1, hipY + 2, cx + 2, leadY - 1, false, frontFootStyle, legPal);
+      drawArticulatedLeg(ctx, cx - 3, hipY, cx - 4, hipY + 3, cx - 5, trailY, true, 'pushoff', legPal);
     } else {
       // Staggered 3/4 diagonal standing idle (depth-separated leading & trailing boots!)
       drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 3, cx - 6, trailY, false, frontFootStyle, legPal);
@@ -3200,37 +3200,37 @@ function drawLegsAndBoots(
     drawArticulatedLeg(ctx, cx - 6, hipY, cx - 8, hipY + 3, cx - 9, GROUND_SOLE_Y, false, 'flat', legPal);
     drawArticulatedLeg(ctx, cx + 1, hipY, cx + 4, hipY + 3, cx + 4, GROUND_SOLE_Y, true, 'flat', legPal);
   } else if (pose === 'strideL') {
-    // Frame 1 (Contact L): Far leg plants heel-front (+2), Near leg pushes off back (-7)!
-    drawArticulatedLeg(ctx, cx - 2, hipY, cx, hipY + 3, cx + 2, GROUND_SOLE_Y, false, 'flat', legPal);
-    drawArticulatedLeg(ctx, cx - 3, hipY, cx - 5, hipY + 3, cx - 7, GROUND_SOLE_Y, true, 'pushoff', legPal);
+    // Frame 1 (Contact L): Balanced natural stride centered right under pelvis (+3 front heel, -6 pushoff)!
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx + 1, hipY + 3, cx + 3, GROUND_SOLE_Y, false, 'flat', legPal);
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx - 4, hipY + 3, cx - 6, GROUND_SOLE_Y, true, 'pushoff', legPal);
   } else if (pose === 'downL') {
-    // Frame 2 (Weight-Accept L): Far leg cushions full weight (+1), Near foot lifts off behind (-6, -1px)!
+    // Frame 2 (Weight-Accept L): Far foot settles flat (+1), Near heel clears naturally behind (-5, -1px)
     drawArticulatedLeg(ctx, cx - 2, hipY, cx, hipY + 3, cx + 1, GROUND_SOLE_Y, false, 'flat', legPal);
-    drawArticulatedLeg(ctx, cx - 3, hipY, cx - 4, hipY + 2, cx - 6, GROUND_SOLE_Y - 1, true, 'lifted', legPal);
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx - 3, hipY + 2, cx - 5, GROUND_SOLE_Y - 1, true, 'lifted', legPal);
   } else if (pose === 'passL' || pose === 'pass') {
-    // Frame 3 (Passing L): Far leg vertical under pelvis (-3); Near knee bends cleanly forward (+1, boot -2px)!
-    drawArticulatedLeg(ctx, cx - 3, hipY, cx - 3, hipY + 3, cx - 3, GROUND_SOLE_Y, false, 'flat', legPal);
-    drawArticulatedLeg(ctx, cx - 2, hipY, cx + 1, hipY + 2, cx - 2, GROUND_SOLE_Y - 2, true, 'lifted', legPal);
+    // Frame 3 (Passing L): Far support leg straight under pelvis (-2); Near knee swings smoothly forward (-1, boot -3, -2px)
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx - 2, hipY + 3, cx - 2, GROUND_SOLE_Y, false, 'flat', legPal);
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx - 1, hipY + 2, cx - 3, GROUND_SOLE_Y - 2, true, 'lifted', legPal);
   } else if (pose === 'highL') {
-    // Frame 4 (Reach L): Far leg pushes back (-5), Near shin swings out forward ready for heel strike (+2, -1px)!
-    drawArticulatedLeg(ctx, cx - 3, hipY, cx - 4, hipY + 3, cx - 5, GROUND_SOLE_Y, false, 'pushoff', legPal);
+    // Frame 4 (Reach L): Far support drives back (-4), Near shin extends cleanly forward (+2, -1px)
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx - 3, hipY + 3, cx - 4, GROUND_SOLE_Y, false, 'pushoff', legPal);
     drawArticulatedLeg(ctx, cx - 2, hipY, cx + 1, hipY + 2, cx + 2, GROUND_SOLE_Y - 1, true, 'lifted', legPal);
   } else if (pose === 'strideR') {
-    // Frame 5 (Contact R): Exact mirror of Contact L — Far leg pushes off back (-7), Near leg plants front (+2)!
-    drawArticulatedLeg(ctx, cx - 3, hipY, cx - 5, hipY + 3, cx - 7, GROUND_SOLE_Y, false, 'pushoff', legPal);
-    drawArticulatedLeg(ctx, cx - 2, hipY, cx, hipY + 3, cx + 2, GROUND_SOLE_Y, true, 'flat', legPal);
+    // Frame 5 (Contact R): Exact mirror of Contact L — Near heel strikes (+3), Far pushes off (-6)
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx - 4, hipY + 3, cx - 6, GROUND_SOLE_Y, false, 'pushoff', legPal);
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx + 1, hipY + 3, cx + 3, GROUND_SOLE_Y, true, 'flat', legPal);
   } else if (pose === 'downR') {
-    // Frame 6 (Weight-Accept R): Exact mirror of Down L — Near leg cushions weight (+1), Far foot lifts behind (-6, -1px)!
-    drawArticulatedLeg(ctx, cx - 3, hipY, cx - 4, hipY + 2, cx - 6, GROUND_SOLE_Y - 1, false, 'lifted', legPal);
+    // Frame 6 (Weight-Accept R): Exact mirror of Down L — Near bears weight (+1), Far lifts (-5, -1px)
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx - 3, hipY + 2, cx - 5, GROUND_SOLE_Y - 1, false, 'lifted', legPal);
     drawArticulatedLeg(ctx, cx - 2, hipY, cx, hipY + 3, cx + 1, GROUND_SOLE_Y, true, 'flat', legPal);
   } else if (pose === 'passR') {
-    // Frame 7 (Passing R): Exact mirror of Passing L — Far knee bends forward (+1, boot -2px) ahead of Near support leg (-3)!
-    drawArticulatedLeg(ctx, cx - 2, hipY, cx + 1, hipY + 2, cx - 2, GROUND_SOLE_Y - 2, false, 'lifted', legPal);
-    drawArticulatedLeg(ctx, cx - 3, hipY, cx - 3, hipY + 3, cx - 3, GROUND_SOLE_Y, true, 'flat', legPal);
+    // Frame 7 (Passing R): Exact mirror of Passing L — Near support (-2), Far knee swings cleanly (-1, boot -3, -2px)
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx - 1, hipY + 2, cx - 3, GROUND_SOLE_Y - 2, false, 'lifted', legPal);
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx - 2, hipY + 3, cx - 2, GROUND_SOLE_Y, true, 'flat', legPal);
   } else if (pose === 'highR') {
-    // Frame 8 (Reach R): Exact mirror of High L — Near leg pushes back (-5), Far shin extends forward (+2, -1px)!
+    // Frame 8 (Reach R): Exact mirror of High L — Near drives back (-4), Far extends forward (+2, -1px)
     drawArticulatedLeg(ctx, cx - 2, hipY, cx + 1, hipY + 2, cx + 2, GROUND_SOLE_Y - 1, false, 'lifted', legPal);
-    drawArticulatedLeg(ctx, cx - 3, hipY, cx - 4, hipY + 3, cx - 5, GROUND_SOLE_Y, true, 'pushoff', legPal);
+    drawArticulatedLeg(ctx, cx - 2, hipY, cx - 3, hipY + 3, cx - 4, GROUND_SOLE_Y, true, 'pushoff', legPal);
   } else {
     // Sturdy wide-hipped heroic standing idle (clear gap between both armored legs!)
     drawArticulatedLeg(ctx, cx - 6, hipY, cx - 6, hipY + 3, cx - 7, GROUND_SOLE_Y, false, 'flat', legPal);

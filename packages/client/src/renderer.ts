@@ -4212,12 +4212,15 @@ export class WorldRenderer {
         yItems.push({
           sortY: (b.y + b.h) * ts,
           draw: () => {
-            const tileUnit = img.width / b.w;
-            const overhangTiles = Math.max(0.5, img.height / tileUnit - b.h);
-            const drawX = b.x * ts;
-            const drawY = (b.y - overhangTiles) * ts;
-            const drawW = b.w * ts;
-            const drawH = (b.h + overhangTiles) * ts;
+            const eavePadTiles = 0.25;
+            const visualTilesW = b.w + eavePadTiles * 2;
+            const tileUnit = img.width / visualTilesW;
+            const visualTilesH = img.height / tileUnit;
+            const overhangTiles = Math.max(0.5, visualTilesH - b.h);
+            const drawX = Math.round((b.x - eavePadTiles) * ts);
+            const drawY = Math.round((b.y - overhangTiles) * ts);
+            const drawW = Math.round(visualTilesW * ts);
+            const drawH = Math.round(visualTilesH * ts);
             ctx.drawImage(img, drawX, drawY, drawW, drawH);
 
             // Cozy rising pixel chimney smoke (+ glowing orange embers on Orin's Forge!)
@@ -8114,9 +8117,9 @@ export class WorldRenderer {
       let walkFrameIdx = 0;
 
       if (isMoving) {
-        const prevPhase = Math.floor(loco.distAccum * 6.24);
+        const prevPhase = Math.floor(loco.distAccum * 4.65);
         loco.distAccum += frameDist;
-        const nextPhase = Math.floor(loco.distAccum * 6.24);
+        const nextPhase = Math.floor(loco.distAccum * 4.65);
         walkFrameIdx = nextPhase % PLAYER_WALK_POSES.length;
 
         if (activeMount) {

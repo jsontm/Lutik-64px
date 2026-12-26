@@ -2181,7 +2181,7 @@ export function buildSceneryAtlas(): SceneryAtlas {
     buildings: buildUniqueBuildings(),
     brazierFrames: buildBrazierFrames().map((f) => upgradeOutlinedSpriteHD(f, '#1c140f', 0.7)),
     props: hdProps,
-    boatHull: buildBoatHull(),
-    boatSail: buildBoatSail()
+    boatHull: upgradeOutlinedSpriteHD(buildBoatHull(), '#1f1209', 0.65),
+    boatSail: upgradeOutlinedSpriteHD(buildBoatSail(), '#1f1209', 0.65)
   };
 }
