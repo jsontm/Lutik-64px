@@ -7,7 +7,6 @@ import {
 import { applyPixelOutline, fillPixelEllipse, hash2d, makeCanvas, px } from './pixelArt';
 import { buildUniqueBuildings } from './buildingSprites';
 import { upgradeOutlinedSpriteHD } from './hdPixelPipeline';
-import { buildBrazier64Frames, registerNative64Props } from './props64';
 import { registerStorytellingProps } from './storytellingPropSprites';
 
 export { INTERIOR_PROPS, VALENHOLD_PROPS, type PropKind, type WorldPropPlacement };
@@ -46,6 +45,7 @@ export interface SceneryAtlas {
   props: Map<PropKind, HTMLCanvasElement>;
   boatHull: HTMLCanvasElement;
   boatSail: HTMLCanvasElement;
+  rowboat: HTMLCanvasElement;
 }
 
 /**
@@ -1781,24 +1781,34 @@ function buildProps(): Map<PropKind, HTMLCanvasElement> {
     )
   );
 
-  // Royal Crimson & Gold Fortress Shield Banner Stand
+  // Royal Crimson & Gold Fortress Shield Banner Stand (solid carved stone plinth base!)
   props.set(
     'shield_banner',
     applyPixelOutline(
       makeCanvas(32, 32, (ctx) => {
-        // Iron banner crossbar & vertical crimson war standard
-        px(ctx, 15, 2, '#94a3b8', 2, 27);
+        // Carved limestone pedestal base anchored flush at row 30 (matches Valenhold braziers!)
+        px(ctx, 9, 26, '#5e584f', 14, 5);
+        px(ctx, 10, 26, '#9e9688', 12, 3);
+        px(ctx, 10, 26, '#c7bfb0', 12, 1);
+        px(ctx, 12, 23, '#787166', 8, 3);
+        px(ctx, 13, 23, '#b5ada0', 6, 1);
+        // Iron banner pole, gilded finial & crossbar
+        px(ctx, 15, 2, '#64748b', 2, 22);
+        px(ctx, 15, 2, '#cbd5e1', 1, 21);
+        px(ctx, 14, 1, '#facc15', 4, 2);
         px(ctx, 7, 4, '#cbd5e1', 18, 2);
-        px(ctx, 9, 6, '#991b1b', 14, 19);
-        px(ctx, 10, 7, '#dc2626', 12, 16);
-        px(ctx, 11, 24, '#991b1b', 10, 2);
-        px(ctx, 13, 26, '#991b1b', 6, 2);
-        // Golden lion/sword crest & small steel shield boss
-        px(ctx, 15, 9, '#fde047', 2, 10);
+        px(ctx, 8, 4, '#f8fafc', 16, 1);
+        // Draped crimson war standard with gold fringe & cross emblem
+        px(ctx, 9, 6, '#991b1b', 14, 14);
+        px(ctx, 10, 7, '#dc2626', 12, 12);
+        px(ctx, 11, 20, '#991b1b', 10, 2);
+        px(ctx, 13, 22, '#7f1d1d', 6, 1);
+        px(ctx, 15, 9, '#fde047', 2, 8);
         px(ctx, 12, 12, '#fde047', 8, 2);
         px(ctx, 10, 7, '#f59e0b', 12, 1);
+        px(ctx, 10, 19, '#eab308', 12, 1);
       }),
-      '#1c1212'
+      '#1c140f'
     )
   );
 
@@ -2172,18 +2182,72 @@ function buildBoatSail(): HTMLCanvasElement {
   });
 }
 
+/**
+ * Hand-crafted Lutik pixel-art clinker wooden lake skiff / rowboat (48x24 -> 96x48 HD)
+ * with tapered bow & stern, curved timber gunwales, dark hull interior, cross thwart benches,
+ * coiled mooring rope & resting wooden oars (replaces crude raw fillRect boxes in Mirrorlake!).
+ */
+function buildRowboat(): HTMLCanvasElement {
+  return applyPixelOutline(
+    makeCanvas(48, 24, (ctx) => {
+      // Tapered curved wooden skiff outer hull (pointed bow on right, rounded transom on left)
+      px(ctx, 10, 4, '#5c3318', 26, 16);
+      px(ctx, 6, 6, '#5c3318', 35, 12);
+      px(ctx, 4, 8, '#5c3318', 40, 8);
+      px(ctx, 3, 10, '#5c3318', 43, 4);
+
+      // Sunlit upper cedar gunwale trim & lower clinker plank strake
+      px(ctx, 10, 5, '#b57b47', 26, 2);
+      px(ctx, 7, 7, '#a16838', 33, 2);
+      px(ctx, 5, 9, '#8a5428', 38, 6);
+      px(ctx, 7, 15, '#6e401d', 33, 2);
+      px(ctx, 10, 17, '#4d2b12', 26, 2);
+      // Warm rim highlights along top rail
+      px(ctx, 12, 5, '#d9a46c', 22, 1);
+
+      // Recessed dark timber interior hull + subtle plank rib lines
+      px(ctx, 11, 7, '#3b2110', 25, 10);
+      px(ctx, 8, 9, '#3b2110', 31, 6);
+      for (const rx of [13, 19, 25, 31]) {
+        px(ctx, rx, 7, '#523018', 1, 10);
+      }
+
+      // Carved cedar cross-thwart rowing benches (stern & midship)
+      px(ctx, 11, 7, '#a8703e', 4, 10);
+      px(ctx, 12, 7, '#d49d66', 2, 9);
+      px(ctx, 22, 7, '#a8703e', 5, 10);
+      px(ctx, 23, 7, '#d49d66', 3, 9);
+
+      // Coiled hemp mooring rope nestled in the bow
+      px(ctx, 33, 9, '#c7a265', 4, 5);
+      px(ctx, 34, 10, '#ebd09b', 2, 3);
+      px(ctx, 35, 11, '#7a5c30', 1, 1);
+
+      // Resting wooden oar laid diagonally across the benches with flared paddle blade
+      px(ctx, 14, 11, '#e6c58e', 16, 2);
+      px(ctx, 14, 12, '#9e7240', 16, 1);
+      px(ctx, 9, 10, '#d4a66a', 6, 4);
+      px(ctx, 10, 11, '#f0d4a1', 4, 2);
+    }),
+    '#1c140f'
+  );
+}
+
 export function buildSceneryAtlas(): SceneryAtlas {
   const rawProps = buildProps();
   const hdProps = new Map<PropKind, HTMLCanvasElement>();
   for (const [kind, canvas] of rawProps.entries()) {
-    hdProps.set(kind, upgradeOutlinedSpriteHD(canvas, '#1c140f', 0.7));
+    hdProps.set(kind, upgradeOutlinedSpriteHD(canvas, '#1c140f', 0.68));
   }
-  registerNative64Props(hdProps);
+  const hdBraziers = buildBrazierFrames().map((frame) =>
+    upgradeOutlinedSpriteHD(frame, '#1c140f', 0.68)
+  );
   return {
     buildings: buildUniqueBuildings(),
-    brazierFrames: buildBrazier64Frames(),
+    brazierFrames: hdBraziers,
     props: hdProps,
     boatHull: upgradeOutlinedSpriteHD(buildBoatHull(), '#1f1209', 0.65),
-    boatSail: upgradeOutlinedSpriteHD(buildBoatSail(), '#1f1209', 0.65)
+    boatSail: upgradeOutlinedSpriteHD(buildBoatSail(), '#1f1209', 0.65),
+    rowboat: upgradeOutlinedSpriteHD(buildRowboat(), '#1c140f', 0.65)
   };
 }

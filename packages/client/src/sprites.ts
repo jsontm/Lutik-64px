@@ -1,10 +1,8 @@
 import type { ClassId, TileType } from '@lutik/shared';
 import { upgradeOutlinedSpriteHD } from './hdPixelPipeline';
-import { drawNpc96 } from './npcSprites96';
 import { applyPixelOutline, fillPixelEllipse, makeCanvas, px } from './pixelArt';
 import { buildSceneryAtlas, type SceneryAtlas } from './scenery';
 import { buildTileAtlas, type TileAtlas } from './tiles';
-import { registerNative64HeroMonsters, registerNative64WorldObjects } from './worldObjects64';
 
 type WalkPose = 'idle' | 'strideL' | 'pass' | 'strideR';
 
@@ -1463,7 +1461,7 @@ export function renderNpcSprite48(role: NpcSpriteRole, pose: NpcPose = 'idle0'):
   const key = `${role}:${pose}`;
   const cached = standaloneNpcSpriteCache.get(key);
   if (cached) return cached;
-  const sprite = drawNpc96(role, pose);
+  const sprite = upgradeOutlinedSpriteHD(drawNpc48(role, pose), '#1c140f', 0.65);
   standaloneNpcSpriteCache.set(key, sprite);
   return sprite;
 }
@@ -4709,7 +4707,7 @@ export class SpriteAtlas {
     for (const role of npcRoles) {
       const baseKey = `npc_${role}`;
       for (const pose of npcPoses) {
-        const canvas = drawNpc96(role, pose);
+        const canvas = upgradeOutlinedSpriteHD(drawNpc48(role, pose), '#1c140f', 0.65);
         if (pose === 'idle0') {
           this._npcs.set(baseKey, canvas);
         }
@@ -4720,9 +4718,8 @@ export class SpriteAtlas {
     const rawMonsters = buildMonsters32();
     const hdMonsters = new Map<string, HTMLCanvasElement>();
     for (const [key, spriteCanvas] of rawMonsters.entries()) {
-      hdMonsters.set(key, upgradeOutlinedSpriteHD(spriteCanvas, '#1c140f', 0.78));
+      hdMonsters.set(key, upgradeOutlinedSpriteHD(spriteCanvas, '#1c140f', 0.72));
     }
-    registerNative64HeroMonsters(hdMonsters);
     this._monsters = hdMonsters;
     for (const [key, spriteCanvas] of this._monsters.entries()) {
       const flash = makeCanvas(spriteCanvas.width, spriteCanvas.height, (ctx) => {
@@ -4736,9 +4733,8 @@ export class SpriteAtlas {
     const rawObjects = buildObjects32();
     const hdObjects = new Map<string, HTMLCanvasElement>();
     for (const [key, objCanvas] of rawObjects.entries()) {
-      hdObjects.set(key, upgradeOutlinedSpriteHD(objCanvas, '#1c140f', 0.72));
+      hdObjects.set(key, upgradeOutlinedSpriteHD(objCanvas, '#1c140f', 0.68));
     }
-    registerNative64WorldObjects(hdObjects);
     this._objects = hdObjects;
   }
 }

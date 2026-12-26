@@ -120,7 +120,7 @@ export function scale2xSmooth(src: HTMLCanvasElement, wrap = false): HTMLCanvasE
       const lfRtDiff = !similar(lf, rt);
       const smoothOk = upDnDiff && lfRtDiff;
 
-      // Protect tiny 1px eyes / specular catchlights inside opaque silhouettes
+      // Protect tiny 1px accents AND crisp 2x2 character/NPC eyes (dark pupils touching white catchlights!)
       const cOpaque = sdata[c + 3] > 20;
       const cLum = cOpaque ? luminance(sdata[c], sdata[c + 1], sdata[c + 2]) : 0;
       const isTinyAccent =
@@ -130,13 +130,34 @@ export function scale2xSmooth(src: HTMLCanvasElement, wrap = false): HTMLCanvasE
         !similar(c, dn) &&
         !similar(c, lf) &&
         !similar(c, rt);
+      let nearEyeCatchlight = false;
+      if (cOpaque && (cLum > 240 || cLum < 45)) {
+        for (let oy = -1; oy <= 1 && !nearEyeCatchlight; oy++) {
+          for (let ox = -1; ox <= 1; ox++) {
+            const ni = getIdx(x + ox, y + oy);
+            if (sdata[ni + 3] > 20 && luminance(sdata[ni], sdata[ni + 1], sdata[ni + 2]) > 244) {
+              // White catchlight pixel inside an eye: protect both the catchlight and its surrounding 2x2 pupil!
+              const oppDark =
+                cLum < 45 ||
+                luminance(sdata[up], sdata[up + 1], sdata[up + 2]) < 45 ||
+                luminance(sdata[dn], sdata[dn + 1], sdata[dn + 2]) < 45 ||
+                luminance(sdata[lf], sdata[lf + 1], sdata[lf + 2]) < 45 ||
+                luminance(sdata[rt], sdata[rt + 1], sdata[rt + 2]) < 45;
+              if (oppDark) {
+                nearEyeCatchlight = true;
+                break;
+              }
+            }
+          }
+        }
+      }
 
       let p0 = c;
       let p1 = c;
       let p2 = c;
       let p3 = c;
 
-      if (smoothOk && !isTinyAccent) {
+      if (smoothOk && !isTinyAccent && !nearEyeCatchlight) {
         if (similar(up, lf)) p0 = up;
         if (similar(up, rt)) p1 = up;
         if (similar(dn, lf)) p2 = dn;
@@ -175,7 +196,8 @@ function thinDoubledInkLines(
     const dr = data[i] - ir;
     const dg = data[i + 1] - ig;
     const db = data[i + 2] - ib;
-    return dr * dr + dg * dg + db * db <= 260;
+    // Tight tolerance so cool eye pupils (#18141c) are NEVER confused with warm espresso outline (#1c140f)!
+    return dr * dr + dg * dg + db * db <= 110;
   };
   const isNonInkOpaque = (x: number, y: number): boolean => {
     if (x < 0 || y < 0 || x >= w || y >= h) return false;
@@ -192,16 +214,32 @@ function thinDoubledInkLines(
     const dr = orig[i] - ir;
     const dg = orig[i + 1] - ig;
     const db = orig[i + 2] - ib;
-    return dr * dr + dg * dg + db * db <= 260;
+    return dr * dr + dg * dg + db * db <= 110;
   };
   const origIsTransparent = (x: number, y: number): boolean => {
     if (x < 0 || y < 0 || x >= w || y >= h) return true;
     return orig[(y * w + x) * 4 + 3] <= 20;
   };
+  const nearCatchlight = (x: number, y: number): boolean => {
+    for (let oy = -2; oy <= 2; oy++) {
+      for (let ox = -2; ox <= 2; ox++) {
+        const nx = x + ox;
+        const ny = y + oy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const ni = (ny * w + nx) * 4;
+        if (orig[ni + 3] > 20 && luminance(orig[ni], orig[ni + 1], orig[ni + 2]) > 245) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
 
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
       if (!origIsInk(x, y)) continue;
+      // Never erode dark pixels belonging to an eye/pupil cluster next to a white catchlight!
+      if (nearCatchlight(x, y)) continue;
       // Only thin pixels that are part of a 2px-thick ink stroke (ink neighbor to right or below)
       // AND border a lighter material on the top or left (so 1px shadow side remains!)
       const inkRight = origIsInk(x + 1, y);

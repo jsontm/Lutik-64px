@@ -4212,7 +4212,7 @@ export class WorldRenderer {
         yItems.push({
           sortY: (b.y + b.h) * ts,
           draw: () => {
-            const eavePadTiles = 0.55;
+            const eavePadTiles = 0.36;
             const visualTilesW = b.w + eavePadTiles * 2;
             const tileUnit = img.width / visualTilesW;
             const visualTilesH = img.height / tileUnit;
@@ -4225,14 +4225,14 @@ export class WorldRenderer {
 
             // Subtle warm golden light pools radiating onto the ground beneath glowing building windows & doors!
             ctx.save();
-            const winGlow = 0.14 + 0.04 * Math.sin(now / 650 + b.x * 1.7);
+            const winGlow = 0.12 + 0.03 * Math.sin(now / 650 + b.x * 1.7);
             const doorGlowGrad = ctx.createRadialGradient(
               drawX + drawW * 0.5,
               drawY + drawH * 0.92,
               ts * 0.1,
               drawX + drawW * 0.5,
               drawY + drawH * 0.92,
-              ts * 1.35
+              ts * 1.2
             );
             const isArcaneBldg = b.kind === 'tower_wizard';
             const isHealBldg = b.kind === 'cottage_sanctuary';
@@ -4246,7 +4246,7 @@ export class WorldRenderer {
             );
             doorGlowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
             ctx.fillStyle = doorGlowGrad;
-            ctx.fillRect(drawX, drawY + drawH - ts * 1.1, drawW, ts * 1.65);
+            ctx.fillRect(drawX, drawY + drawH - ts * 1.0, drawW, ts * 1.5);
             ctx.restore();
 
             // Cozy rising pixel chimney smoke (+ glowing orange embers on Orin's Forge!)
@@ -4307,42 +4307,37 @@ export class WorldRenderer {
         });
       }
     }
-    // Gently bobbing moored wooden skiffs on Mirrorlake Shores for living lakeside charm
+    // Gently bobbing moored Lutik pixel-art clinker wooden skiffs on Mirrorlake Shores
     if (this.map.id === 'mirrorlake') {
       const skiffs = [
-        { x: 17.6, y: 8.1, phase: 0 },
-        { x: 10.7, y: 15.6, phase: 2.2 }
+        { x: 17.5, y: 8.0, phase: 0, flip: false },
+        { x: 10.6, y: 15.5, phase: 2.2, flip: true }
       ];
       for (const sk of skiffs) {
         yItems.push({
           sortY: (sk.y + 0.85) * ts,
           draw: () => {
-            const bob = Math.sin(now / 620 + sk.phase) * 2.2;
+            const bob = Math.sin(now / 650 + sk.phase) * 1.8;
+            const bw = Math.round(ts * 1.65);
+            const bh = Math.round(ts * 0.82);
             const sx = Math.round(sk.x * ts);
             const sy = Math.round(sk.y * ts + bob);
-            const bw = Math.round(ts * 1.35);
-            const bh = Math.round(ts * 0.62);
             ctx.save();
-            // Shimmering water wake ripples beneath the hull
-            const ripAlpha = 0.28 + 0.14 * Math.sin(now / 420 + sk.phase);
+            // Subtle crisp pixel water reflection & wake ripples beneath hull
+            const ripAlpha = 0.26 + 0.12 * Math.sin(now / 440 + sk.phase);
+            ctx.fillStyle = 'rgba(14, 42, 66, 0.34)';
+            ctx.fillRect(sx + Math.round(bw * 0.1), sy + bh - Math.round(bh * 0.16), Math.round(bw * 0.8), 3);
             ctx.fillStyle = `rgba(186, 230, 253, ${ripAlpha.toFixed(2)})`;
-            ctx.fillRect(sx - 3, sy + bh - 2, bw + 6, 2);
-            ctx.fillRect(sx + 4, sy + bh + 2, bw - 8, 2);
-            // Crisp 16-bit clinker-built rowboat hull & wooden bench
-            ctx.fillStyle = '#140f0c';
-            ctx.fillRect(sx, sy + 2, bw, bh - 2);
-            ctx.fillRect(sx + 3, sy, bw - 6, bh + 1);
-            ctx.fillStyle = '#7c4a26';
-            ctx.fillRect(sx + 2, sy + 3, bw - 4, bh - 4);
-            ctx.fillStyle = '#a66b3c';
-            ctx.fillRect(sx + 4, sy + 2, bw - 8, 3);
-            ctx.fillStyle = '#523017';
-            ctx.fillRect(sx + 5, sy + 5, bw - 10, bh - 8);
-            // Rowboat thwart bench & resting oar
-            ctx.fillStyle = '#c48f5c';
-            ctx.fillRect(sx + Math.round(bw * 0.44), sy + 3, 4, bh - 5);
-            ctx.fillStyle = '#e2c08d';
-            ctx.fillRect(sx + 7, sy + Math.round(bh * 0.45), Math.round(bw * 0.56), 2);
+            ctx.fillRect(sx + Math.round(bw * 0.08), sy + bh - 2, Math.round(bw * 0.84), 2);
+            ctx.fillRect(sx + Math.round(bw * 0.18), sy + bh + 2, Math.round(bw * 0.64), 2);
+            ctx.imageSmoothingEnabled = false;
+            if (sk.flip) {
+              ctx.translate(sx + bw, sy);
+              ctx.scale(-1, 1);
+              ctx.drawImage(sceneryAtlas.rowboat, 0, 0, bw, bh);
+            } else {
+              ctx.drawImage(sceneryAtlas.rowboat, sx, sy, bw, bh);
+            }
             ctx.restore();
           }
         });
@@ -4516,15 +4511,15 @@ export class WorldRenderer {
               const drawY = (prop.y + 0.5) * ts - drawH * 0.55;
               ctx.drawImage(img, drawX, drawY, drawW, drawH);
             } else if (prop.kind === 'shield_banner') {
-              // Grounded stone-pedestal heraldic banner: base stays rock-solid while cloth drape flutters gently!
+              // Grounded stone-pedestal heraldic banner: pedestal stays rock-solid while cloth drape flutters gently!
               const groundY = Math.round((prop.y + 0.94) * ts);
               const baseHalfW = Math.round(ts * 0.24);
               this.drawGroundedContactShadow(ctx, (prop.x + 0.5) * ts, groundY, baseHalfW);
-              const sway = Math.round(Math.sin(now / 420 + prop.x * 1.7 + prop.y) * 1.1);
-              const topCut = Math.round(img.height * 0.28);
-              const botCut = Math.round(img.height * 0.75);
-              const dstTop = Math.round(ts * 0.28);
-              const dstBot = Math.round(ts * 0.75);
+              const sway = Math.round(Math.sin(now / 420 + prop.x * 1.7 + prop.y) * 1.0);
+              const topCut = Math.round(img.height * 0.2);
+              const botCut = Math.round(img.height * 0.72);
+              const dstTop = Math.round(ts * 0.2);
+              const dstBot = Math.round(ts * 0.72);
               ctx.drawImage(img, 0, 0, img.width, topCut, propDrawX, propDrawY, ts, dstTop);
               ctx.drawImage(img, 0, topCut, img.width, botCut - topCut, propDrawX + sway, propDrawY + dstTop, ts, dstBot - dstTop);
               ctx.drawImage(img, 0, botCut, img.width, img.height - botCut, propDrawX, propDrawY + dstBot, ts, ts - dstBot);
@@ -18616,8 +18611,8 @@ export class WorldRenderer {
       }
     }
 
-    // Bake grounded architectural foundations, paved doorway walkways & southeast cast sunlight shadows
-    // under every building so zero structures ever appear to float on bare grass!
+    // Bake cohesive, biome-matched building foundations & crisp pixel-art cast shadows using REAL Lutik map tiles
+    // so zero structures ever float on grass and zero mismatched concrete blocks or vector ellipses appear!
     const bakedBuildings = isValenhold
       ? VALENHOLD_BUILDINGS
       : this.map.id === 'mirrorlake'
@@ -18627,107 +18622,100 @@ export class WorldRenderer {
           : this.map.id === 'tutorial_harbor'
             ? STARFALL_HARBOR_BUILDINGS
             : [];
+    const stoneVars = tileAtlas.variants.get('stone');
+    const pathVars = tileAtlas.variants.get('path');
     for (const b of bakedBuildings) {
-      const bx0 = (b.x - 0.46) * ts;
-      const bw = (b.w + 0.92) * ts;
-      const baseBottomY = (b.y + b.h) * ts;
-      const doorCx = (b.x + b.w * 0.5) * ts;
+      const isWoodenOutpost = !isValenhold;
+      const apronVars = isWoodenOutpost ? pathVars : stoneVars;
+      const edgeSet = isWoodenOutpost ? tileAtlas.grassOverDirt : tileAtlas.grassOverStone;
 
-      // 1. Directional southeast architectural sunlight shadow cast onto the ground beside/behind the building
+      // 1. Paint authentic real map tiles (Valenhold cobblestones OR lakeside packed earth) under the building
+      //    base and extending a clean doorway path south into the adjacent town street/trail!
+      if (apronVars && apronVars.length > 0) {
+        const painted = new Set<string>();
+        const paintGroundTile = (gx: number, gy: number) => {
+          const t = tileAt(gx, gy);
+          if (!t || t === 'water' || t === 'cliff' || t === 'bridge') return;
+          if (!isWoodenOutpost && t === 'stone') return;
+          if (isWoodenOutpost && t === 'path') return;
+          const tileImg = apronVars[hash2d(gx, gy, 17) % apronVars.length];
+          cctx.drawImage(tileImg, gx * ts, gy * ts, ts + 0.5, ts + 0.5);
+          painted.add(`${gx},${gy}`);
+        };
+
+        // Base footprint bottom row + full front doorstep apron directly beneath building facade
+        for (let gx = b.x; gx < b.x + b.w; gx++) {
+          paintGroundTile(gx, b.y + b.h - 1);
+          paintGroundTile(gx, b.y + b.h);
+        }
+        // Extend doorway walkway 1 extra tile south if needed to join seamlessly to the town street/trail
+        const doorStartX = b.x + Math.floor((b.w - 1) / 2);
+        const doorEndX = b.w >= 4 ? doorStartX + 1 : doorStartX;
+        const nextY = b.y + b.h + 1;
+        const nextT = tileAt(doorStartX, nextY);
+        if (nextT && nextT !== 'water' && nextT !== 'cliff') {
+          for (let gx = doorStartX; gx <= doorEndX; gx++) {
+            paintGroundTile(gx, nextY);
+          }
+        }
+
+        // Crisp Lutik scalloped grass-over-stone / grass-over-dirt edge blending around newly painted plaza tiles!
+        for (const keyCoord of painted) {
+          const [gx, gy] = keyCoord.split(',').map(Number);
+          const isUnpaintedGrass = (nx: number, ny: number): boolean =>
+            !painted.has(`${nx},${ny}`) && isGrassGround(tileAt(nx, ny));
+          const n = isUnpaintedGrass(gx, gy - 1);
+          const s = isUnpaintedGrass(gx, gy + 1);
+          const w = isUnpaintedGrass(gx - 1, gy);
+          const e = isUnpaintedGrass(gx + 1, gy);
+          const dx = gx * ts;
+          const dy = gy * ts;
+          const dw = ts + 0.5;
+          if (n) cctx.drawImage(edgeSet.n, dx, dy, dw, dw);
+          if (s) cctx.drawImage(edgeSet.s, dx, dy, dw, dw);
+          if (w) cctx.drawImage(edgeSet.w, dx, dy, dw, dw);
+          if (e) cctx.drawImage(edgeSet.e, dx, dy, dw, dw);
+          if (!n && !w && isUnpaintedGrass(gx - 1, gy - 1)) cctx.drawImage(edgeSet.nw, dx, dy, dw, dw);
+          if (!n && !e && isUnpaintedGrass(gx + 1, gy - 1)) cctx.drawImage(edgeSet.ne, dx, dy, dw, dw);
+          if (!s && !w && isUnpaintedGrass(gx - 1, gy + 1)) cctx.drawImage(edgeSet.sw, dx, dy, dw, dw);
+          if (!s && !e && isUnpaintedGrass(gx + 1, gy + 1)) cctx.drawImage(edgeSet.se, dx, dy, dw, dw);
+        }
+      }
+
+      // 2. Crisp integer-pixel architectural drop shadow hugging the building foundation & southeast flank
+      const bx0 = Math.round((b.x - 0.34) * ts);
+      const bw = Math.round((b.w + 0.68) * ts);
+      const baseBottomY = Math.round((b.y + b.h) * ts);
+      const doorCx = Math.round((b.x + b.w * 0.5) * ts);
       cctx.save();
-      cctx.fillStyle = 'rgba(14, 20, 14, 0.24)';
-      cctx.beginPath();
-      cctx.moveTo(bx0 + ts * 0.14, baseBottomY - ts * 0.18);
-      cctx.lineTo(bx0 + bw + ts * 0.44, baseBottomY - ts * 0.18);
-      cctx.lineTo(bx0 + bw + ts * 0.62, baseBottomY + ts * 0.34);
-      cctx.lineTo(bx0 + ts * 0.36, baseBottomY + ts * 0.34);
-      cctx.closePath();
-      cctx.fill();
-
-      // Tight deep foundation ambient-occlusion seam along masonry base
-      cctx.fillStyle = 'rgba(12, 10, 8, 0.38)';
-      cctx.fillRect(Math.round(bx0 + ts * 0.08), Math.round(baseBottomY - ts * 0.1), Math.round(bw - ts * 0.16), Math.round(ts * 0.24));
+      cctx.fillStyle = 'rgba(16, 18, 14, 0.22)';
+      cctx.fillRect(bx0 + Math.round(ts * 0.14), baseBottomY - Math.round(ts * 0.08), bw + Math.round(ts * 0.24), Math.round(ts * 0.26));
+      cctx.fillStyle = 'rgba(12, 10, 8, 0.36)';
+      cctx.fillRect(bx0 + Math.round(ts * 0.06), baseBottomY - Math.round(ts * 0.08), bw - Math.round(ts * 0.12), Math.round(ts * 0.14));
       cctx.restore();
 
-      // 2. Dressed-limestone foundation terrace apron hugging the building base
-      const apronX = Math.round(bx0 + ts * 0.06);
-      const apronY = Math.round(baseBottomY - ts * 0.22);
-      const apronW = Math.round(bw - ts * 0.12);
-      const apronH = Math.round(ts * 0.44);
-      cctx.fillStyle = '#756d61';
-      cctx.fillRect(apronX - 2, apronY - 2, apronW + 4, apronH + 4);
-      cctx.fillStyle = '#b4ac9e';
-      cctx.fillRect(apronX, apronY, apronW, apronH);
-      cctx.fillStyle = '#d4cdc0';
-      cctx.fillRect(apronX, apronY, apronW, Math.max(2, Math.round(ts * 0.05)));
-      cctx.fillStyle = '#8f877a';
-      cctx.fillRect(apronX, apronY + apronH - Math.max(2, Math.round(ts * 0.06)), apronW, Math.max(2, Math.round(ts * 0.06)));
-      // Vertical terrace stone joints
-      const slabStep = Math.max(14, Math.round(ts * 0.48));
-      cctx.fillStyle = '#827a6e';
-      for (let sx = apronX + slabStep; sx < apronX + apronW - 6; sx += slabStep) {
-        cctx.fillRect(sx, apronY + 1, 2, apronH - 2);
+      // 3. Cozy pixel-art doorway threshold mat (weathered timber plank step on boathouses/cottages, dressed curb on city buildings)
+      const matW = Math.round(ts * 0.92);
+      const matH = Math.round(ts * 0.22);
+      const matX = Math.round(doorCx - matW / 2);
+      const matY = Math.round(baseBottomY - Math.round(ts * 0.02));
+      cctx.fillStyle = '#1c140f';
+      cctx.fillRect(matX - 2, matY - 1, matW + 4, matH + 3);
+      if (isWoodenOutpost) {
+        cctx.fillStyle = '#7c4c27';
+        cctx.fillRect(matX, matY, matW, matH);
+        cctx.fillStyle = '#b07845';
+        cctx.fillRect(matX + 2, matY + 1, matW - 4, Math.max(2, Math.round(matH * 0.28)));
+        cctx.fillStyle = '#523017';
+        cctx.fillRect(matX, matY + matH - 2, matW, 2);
+      } else {
+        cctx.fillStyle = '#999082';
+        cctx.fillRect(matX, matY, matW, matH);
+        cctx.fillStyle = '#c9c1b2';
+        cctx.fillRect(matX + 2, matY + 1, matW - 4, Math.max(2, Math.round(matH * 0.28)));
+        cctx.fillStyle = '#6b6357';
+        cctx.fillRect(matX, matY + matH - 2, matW, 2);
       }
-
-      // 3. Welcoming paved flagstone entrance walkway connecting doorway straight to town street!
-      const walkW = Math.round((b.w >= 4 ? 1.8 : 1.45) * ts);
-      const walkX = Math.round(doorCx - walkW / 2);
-      const maxSteps = 4;
-      const stepH = Math.round(ts * 0.28);
-      for (let st = 0; st < maxSteps; st++) {
-        const wy = Math.round(baseBottomY + ts * 0.14 + st * stepH);
-        const tileCheckY = Math.floor((wy + stepH * 0.5) / ts);
-        const tileCheckX = Math.floor(doorCx / ts);
-        const targetT = tileAt(tileCheckX, tileCheckY);
-        if (targetT === 'water' || targetT === 'cliff') break;
-        // Stop cleanly once walkway reaches an existing stone road (still paints 1 overlap row for seamless join!)
-        cctx.fillStyle = '#756d61';
-        cctx.fillRect(walkX - 2, wy, walkW + 4, stepH);
-        const paverCols = ['#beb6a8', '#b3ab9d', '#c5bdb0'];
-        const cols = b.w >= 4 ? 3 : 2;
-        const pw = Math.floor((walkW - (cols - 1) * 2) / cols);
-        for (let pc = 0; pc < cols; pc++) {
-          const px0 = walkX + pc * (pw + 2);
-          const curW = pc === cols - 1 ? walkX + walkW - px0 : pw;
-          cctx.fillStyle = paverCols[(st + pc + b.x) % paverCols.length];
-          cctx.fillRect(px0, wy + 1, curW, stepH - 2);
-          cctx.fillStyle = '#ded7ca';
-          cctx.fillRect(px0 + 1, wy + 1, Math.max(1, curW - 2), 2);
-          cctx.fillStyle = '#91897c';
-          cctx.fillRect(px0 + 1, wy + stepH - 3, Math.max(1, curW - 2), 2);
-        }
-        if (targetT === 'stone' && st >= 1) break;
-      }
-
-      // 4. Sculpted corner foundation boxwood shrubs & wildflowers anchoring both front corners to the turf!
-      const drawFoundationBed = (fx: number, fy: number, seed: number) => {
-        const underT = tileAt(Math.floor(fx / ts), Math.floor(fy / ts));
-        if (underT === 'water' || underT === 'stone') return;
-        const rX = Math.round(ts * 0.28);
-        const rY = Math.round(ts * 0.16);
-        cctx.fillStyle = 'rgba(14, 22, 12, 0.34)';
-        cctx.beginPath();
-        cctx.ellipse(fx + 2, fy + 3, rX + 2, rY + 2, 0, 0, Math.PI * 2);
-        cctx.fill();
-        cctx.fillStyle = '#254a1d';
-        cctx.beginPath();
-        cctx.ellipse(fx, fy, rX, rY, 0, 0, Math.PI * 2);
-        cctx.fill();
-        cctx.fillStyle = '#3d752b';
-        cctx.beginPath();
-        cctx.ellipse(fx - 1, fy - 2, Math.round(rX * 0.84), Math.round(rY * 0.8), 0, 0, Math.PI * 2);
-        cctx.fill();
-        cctx.fillStyle = '#62a341';
-        cctx.beginPath();
-        cctx.ellipse(fx - 3, fy - 3, Math.round(rX * 0.5), Math.round(rY * 0.45), 0, 0, Math.PI * 2);
-        cctx.fill();
-        const blossom = seed % 2 === 0 ? '#fde047' : '#f472b6';
-        cctx.fillStyle = blossom;
-        cctx.fillRect(Math.round(fx - 4), Math.round(fy - 3), 3, 3);
-        cctx.fillRect(Math.round(fx + 3), Math.round(fy - 1), 3, 3);
-      };
-      drawFoundationBed(bx0 + ts * 0.28, baseBottomY + ts * 0.2, b.x * 3 + b.y);
-      drawFoundationBed(bx0 + bw - ts * 0.28, baseBottomY + ts * 0.2, b.x * 5 + b.y + 1);
     }
 
     // Bake static groundLayer props (wildflower patches, arcane floor circles, courtyard carpets)
