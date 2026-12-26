@@ -7,6 +7,7 @@ import {
 import { applyPixelOutline, fillPixelEllipse, hash2d, makeCanvas, px } from './pixelArt';
 import { buildUniqueBuildings } from './buildingSprites';
 import { upgradeOutlinedSpriteHD } from './hdPixelPipeline';
+import { buildBrazier64Frames, registerNative64Props } from './props64';
 import { registerStorytellingProps } from './storytellingPropSprites';
 
 export { INTERIOR_PROPS, VALENHOLD_PROPS, type PropKind, type WorldPropPlacement };
@@ -2177,9 +2178,10 @@ export function buildSceneryAtlas(): SceneryAtlas {
   for (const [kind, canvas] of rawProps.entries()) {
     hdProps.set(kind, upgradeOutlinedSpriteHD(canvas, '#1c140f', 0.7));
   }
+  registerNative64Props(hdProps);
   return {
     buildings: buildUniqueBuildings(),
-    brazierFrames: buildBrazierFrames().map((f) => upgradeOutlinedSpriteHD(f, '#1c140f', 0.7)),
+    brazierFrames: buildBrazier64Frames(),
     props: hdProps,
     boatHull: upgradeOutlinedSpriteHD(buildBoatHull(), '#1f1209', 0.65),
     boatSail: upgradeOutlinedSpriteHD(buildBoatSail(), '#1f1209', 0.65)

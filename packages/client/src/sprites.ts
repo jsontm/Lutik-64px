@@ -4,6 +4,7 @@ import { drawNpc96 } from './npcSprites96';
 import { applyPixelOutline, fillPixelEllipse, makeCanvas, px } from './pixelArt';
 import { buildSceneryAtlas, type SceneryAtlas } from './scenery';
 import { buildTileAtlas, type TileAtlas } from './tiles';
+import { registerNative64HeroMonsters, registerNative64WorldObjects } from './worldObjects64';
 
 type WalkPose = 'idle' | 'strideL' | 'pass' | 'strideR';
 
@@ -4721,6 +4722,7 @@ export class SpriteAtlas {
     for (const [key, spriteCanvas] of rawMonsters.entries()) {
       hdMonsters.set(key, upgradeOutlinedSpriteHD(spriteCanvas, '#1c140f', 0.78));
     }
+    registerNative64HeroMonsters(hdMonsters);
     this._monsters = hdMonsters;
     for (const [key, spriteCanvas] of this._monsters.entries()) {
       const flash = makeCanvas(spriteCanvas.width, spriteCanvas.height, (ctx) => {
@@ -4736,6 +4738,7 @@ export class SpriteAtlas {
     for (const [key, objCanvas] of rawObjects.entries()) {
       hdObjects.set(key, upgradeOutlinedSpriteHD(objCanvas, '#1c140f', 0.72));
     }
+    registerNative64WorldObjects(hdObjects);
     this._objects = hdObjects;
   }
 }

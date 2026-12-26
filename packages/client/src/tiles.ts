@@ -8,6 +8,12 @@ import {
   buildStone64Variants,
   buildWater64Frames
 } from './tilesFloor64';
+import {
+  buildBridge64Variants,
+  buildFountain64Frames,
+  buildTreeCanopies64,
+  buildWall64Variants
+} from './worldObjects64';
 import { fillPixelEllipse, hash2d, makeCanvas, px } from './pixelArt';
 
 /** Shared warm espresso-charcoal ink matching Heroes, NPCs, Cottages, and Fences. */
@@ -1084,9 +1090,9 @@ export function buildTileAtlas(): TileAtlas {
   const path = buildDirt64Variants();
   const stone = buildStone64Variants();
   const waterFrames = buildWater64Frames();
-  const bridge = hdList(buildBridgeVariants(), 'generic');
-  const fountainFrames = hdList(buildFountainFrames(), 'fountain');
-  const wall = hdList(buildDungeonWallVariants(), 'stone');
+  const bridge = buildBridge64Variants();
+  const fountainFrames = buildFountain64Frames();
+  const wall = buildWall64Variants();
   const cliff = hdList(buildCliffVariants(), 'stone');
   const cliffWest = hdList(buildVerticalCliffVariants('west'), 'stone');
   const cliffEast = hdList(buildVerticalCliffVariants('east'), 'stone');
@@ -1096,7 +1102,7 @@ export function buildTileAtlas(): TileAtlas {
   const sand = hdList(buildSandVariants(), 'path');
   const snow = hdList(buildSnowVariants(), 'generic');
   const ice = hdList(buildIceVariants(), 'water');
-  const treeCanopies = buildTreeCanopies();
+  const treeCanopies = buildTreeCanopies64();
 
   const variants = new Map<TileType, HTMLCanvasElement[]>([
     ['grass', grass],

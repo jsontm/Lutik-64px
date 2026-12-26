@@ -35,12 +35,33 @@ function drawBaseShadow(
   rx: number,
   ry: number
 ): void {
+  // Grounded southeast directional cast shadow + deep foundation contact occlusion
   ctx.save();
-  ctx.globalAlpha = 0.28;
-  fillPixelEllipse(ctx, cx, cy, rx, ry, '#120d0a');
-  ctx.globalAlpha = 0.16;
-  fillPixelEllipse(ctx, cx + 4, cy + 2, rx + 5, ry + 2, '#120d0a');
+  ctx.globalAlpha = 0.24;
+  fillPixelEllipse(ctx, cx + 10, cy + 3, rx + 8, ry + 3, '#111810');
+  ctx.globalAlpha = 0.36;
+  fillPixelEllipse(ctx, cx, cy, rx + 2, ry + 1, '#120d0a');
   ctx.restore();
+
+  // Subtle grounded limestone foundation terrace curb directly beneath masonry walls
+  const lx = Math.round(cx - rx + 4);
+  const rw = Math.round((rx - 4) * 2);
+  const by = Math.round(cy - 4);
+  px(ctx, lx - 1, by - 1, O, rw + 2, 8);
+  px(ctx, lx, by, '#9e9688', rw, 6);
+  px(ctx, lx, by, '#c7bfb0', rw, 2);
+  px(ctx, lx, by + 5, '#696156', rw, 1);
+
+  // Sculpted corner moss tufts & foundation greenery anchoring left/right walls to the earth
+  const drawCornerShrub = (sx: number, sy: number) => {
+    fillPixelEllipse(ctx, sx, sy, 10, 6, '#1f3d19');
+    fillPixelEllipse(ctx, sx, sy - 1, 8, 5, '#356627');
+    fillPixelEllipse(ctx, sx - 2, sy - 2, 5, 3, '#57943a');
+    px(ctx, sx - 3, sy - 3, '#82bf52', 3, 2);
+    px(ctx, sx + 2, sy - 2, '#fef08a', 2, 2);
+  };
+  drawCornerShrub(lx + 8, by + 2);
+  drawCornerShrub(lx + rw - 8, by + 2);
 }
 
 function drawPlaque(

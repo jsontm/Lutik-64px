@@ -4212,7 +4212,7 @@ export class WorldRenderer {
         yItems.push({
           sortY: (b.y + b.h) * ts,
           draw: () => {
-            const eavePadTiles = 0.25;
+            const eavePadTiles = 0.55;
             const visualTilesW = b.w + eavePadTiles * 2;
             const tileUnit = img.width / visualTilesW;
             const visualTilesH = img.height / tileUnit;
@@ -4222,6 +4222,32 @@ export class WorldRenderer {
             const drawW = Math.round(visualTilesW * ts);
             const drawH = Math.round(visualTilesH * ts);
             ctx.drawImage(img, drawX, drawY, drawW, drawH);
+
+            // Subtle warm golden light pools radiating onto the ground beneath glowing building windows & doors!
+            ctx.save();
+            const winGlow = 0.14 + 0.04 * Math.sin(now / 650 + b.x * 1.7);
+            const doorGlowGrad = ctx.createRadialGradient(
+              drawX + drawW * 0.5,
+              drawY + drawH * 0.92,
+              ts * 0.1,
+              drawX + drawW * 0.5,
+              drawY + drawH * 0.92,
+              ts * 1.35
+            );
+            const isArcaneBldg = b.kind === 'tower_wizard';
+            const isHealBldg = b.kind === 'cottage_sanctuary';
+            doorGlowGrad.addColorStop(
+              0,
+              isArcaneBldg
+                ? `rgba(100, 210, 255, ${(winGlow * 1.1).toFixed(2)})`
+                : isHealBldg
+                  ? `rgba(90, 240, 170, ${(winGlow * 0.95).toFixed(2)})`
+                  : `rgba(255, 198, 96, ${winGlow.toFixed(2)})`
+            );
+            doorGlowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            ctx.fillStyle = doorGlowGrad;
+            ctx.fillRect(drawX, drawY + drawH - ts * 1.1, drawW, ts * 1.65);
+            ctx.restore();
 
             // Cozy rising pixel chimney smoke (+ glowing orange embers on Orin's Forge!)
             if (b.hasChimneySmoke) {
@@ -4459,6 +4485,7 @@ export class WorldRenderer {
         const isGroundedProp =
           isProportionalProp ||
           prop.kind === 'brazier' ||
+          prop.kind === 'shield_banner' ||
           prop.kind === 'stump' ||
           prop.kind === 'rock' ||
           prop.kind === 'coin_chest' ||
@@ -4489,21 +4516,18 @@ export class WorldRenderer {
               const drawY = (prop.y + 0.5) * ts - drawH * 0.55;
               ctx.drawImage(img, drawX, drawY, drawW, drawH);
             } else if (prop.kind === 'shield_banner') {
-              // Gentle cloth wind flutter on Valenhold & Guild banners!
-              const sway = Math.round(Math.sin(now / 420 + prop.x * 1.7 + prop.y) * 1.2);
-              const splitY = Math.round(ts * 0.52);
-              ctx.drawImage(img, 0, 0, img.width, Math.round(img.height * 0.52), propDrawX, propDrawY, ts, splitY);
-              ctx.drawImage(
-                img,
-                0,
-                Math.round(img.height * 0.52),
-                img.width,
-                img.height - Math.round(img.height * 0.52),
-                propDrawX + sway,
-                propDrawY + splitY,
-                ts,
-                ts - splitY
-              );
+              // Grounded stone-pedestal heraldic banner: base stays rock-solid while cloth drape flutters gently!
+              const groundY = Math.round((prop.y + 0.94) * ts);
+              const baseHalfW = Math.round(ts * 0.24);
+              this.drawGroundedContactShadow(ctx, (prop.x + 0.5) * ts, groundY, baseHalfW);
+              const sway = Math.round(Math.sin(now / 420 + prop.x * 1.7 + prop.y) * 1.1);
+              const topCut = Math.round(img.height * 0.28);
+              const botCut = Math.round(img.height * 0.75);
+              const dstTop = Math.round(ts * 0.28);
+              const dstBot = Math.round(ts * 0.75);
+              ctx.drawImage(img, 0, 0, img.width, topCut, propDrawX, propDrawY, ts, dstTop);
+              ctx.drawImage(img, 0, topCut, img.width, botCut - topCut, propDrawX + sway, propDrawY + dstTop, ts, dstBot - dstTop);
+              ctx.drawImage(img, 0, botCut, img.width, img.height - botCut, propDrawX, propDrawY + dstBot, ts, ts - dstBot);
             } else if (isProportionalProp) {
               const mult = prop.scaleTiles ?? 1;
               const drawW = Math.round((img.width / 64) * ts * mult);
@@ -4521,13 +4545,26 @@ export class WorldRenderer {
                 this.drawGroundedContactShadow(ctx, (prop.x + 0.5) * ts, groundY, baseHalfW);
               }
               ctx.drawImage(img, drawX, drawY, drawW, drawH);
-              // Subtle warm lantern shimmer on wrought-iron Valenhold street lamps!
+              // Soft warm radial lantern halo + ground pool on wrought-iron Valenhold street lamps!
               if (prop.kind === 'street_lamp') {
-                const flick = 0.2 + 0.08 * Math.sin(now / 240 + prop.x * 2.3 + prop.y);
+                const flick = 0.22 + 0.06 * Math.sin(now / 240 + prop.x * 2.3 + prop.y);
+                const lcx = (prop.x + 0.5) * ts;
+                const lcy = drawY + drawH * 0.22;
                 ctx.save();
-                ctx.fillStyle = `rgba(253, 224, 71, ${flick.toFixed(2)})`;
+                const halo = ctx.createRadialGradient(lcx, lcy, ts * 0.05, lcx, lcy, ts * 0.72);
+                halo.addColorStop(0, `rgba(254, 240, 138, ${(flick * 1.15).toFixed(2)})`);
+                halo.addColorStop(0.5, `rgba(251, 191, 36, ${(flick * 0.45).toFixed(2)})`);
+                halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                ctx.fillStyle = halo;
                 ctx.beginPath();
-                ctx.arc((prop.x + 0.5) * ts, drawY + drawH * 0.21, ts * 0.34, 0, Math.PI * 2);
+                ctx.arc(lcx, lcy, ts * 0.72, 0, Math.PI * 2);
+                ctx.fill();
+                const pool = ctx.createRadialGradient(lcx, groundY, ts * 0.08, lcx, groundY, ts * 0.9);
+                pool.addColorStop(0, `rgba(253, 210, 100, ${(flick * 0.65).toFixed(2)})`);
+                pool.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                ctx.fillStyle = pool;
+                ctx.beginPath();
+                ctx.ellipse(lcx, groundY, ts * 0.9, ts * 0.48, 0, 0, Math.PI * 2);
                 ctx.fill();
                 ctx.restore();
               }
@@ -4541,6 +4578,21 @@ export class WorldRenderer {
               if (prop.kind === 'rock' || prop.kind === 'stump' || prop.kind === 'brazier') {
                 const underTile = this.getTileAt(prop.x + 0.5, prop.y + 0.9);
                 this.drawGroundEmbeddingDetail(ctx, (prop.x + 0.5) * ts, groundY, baseHalfW, underTile, prop.x * 9 + prop.y * 17);
+              }
+              if (prop.kind === 'brazier') {
+                const bcx = (prop.x + 0.5) * ts;
+                const bcy = propDrawY + ts * 0.28;
+                const bFlick = 0.2 + 0.07 * Math.sin(now / 150 + prop.x * 3.1 + prop.y * 1.9);
+                ctx.save();
+                const fireGlow = ctx.createRadialGradient(bcx, bcy, ts * 0.06, bcx, bcy, ts * 0.95);
+                fireGlow.addColorStop(0, `rgba(251, 146, 60, ${bFlick.toFixed(2)})`);
+                fireGlow.addColorStop(0.55, `rgba(234, 88, 12, ${(bFlick * 0.35).toFixed(2)})`);
+                fireGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                ctx.fillStyle = fireGlow;
+                ctx.beginPath();
+                ctx.arc(bcx, bcy, ts * 0.95, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
               }
             } else {
               ctx.drawImage(img, propDrawX, propDrawY, ts, ts);
@@ -18562,6 +18614,120 @@ export class WorldRenderer {
           }
         }
       }
+    }
+
+    // Bake grounded architectural foundations, paved doorway walkways & southeast cast sunlight shadows
+    // under every building so zero structures ever appear to float on bare grass!
+    const bakedBuildings = isValenhold
+      ? VALENHOLD_BUILDINGS
+      : this.map.id === 'mirrorlake'
+        ? MIRRORLAKE_BUILDINGS
+        : this.map.id === 'tutorial_island'
+          ? STARFALL_LANDING_BUILDINGS
+          : this.map.id === 'tutorial_harbor'
+            ? STARFALL_HARBOR_BUILDINGS
+            : [];
+    for (const b of bakedBuildings) {
+      const bx0 = (b.x - 0.46) * ts;
+      const bw = (b.w + 0.92) * ts;
+      const baseBottomY = (b.y + b.h) * ts;
+      const doorCx = (b.x + b.w * 0.5) * ts;
+
+      // 1. Directional southeast architectural sunlight shadow cast onto the ground beside/behind the building
+      cctx.save();
+      cctx.fillStyle = 'rgba(14, 20, 14, 0.24)';
+      cctx.beginPath();
+      cctx.moveTo(bx0 + ts * 0.14, baseBottomY - ts * 0.18);
+      cctx.lineTo(bx0 + bw + ts * 0.44, baseBottomY - ts * 0.18);
+      cctx.lineTo(bx0 + bw + ts * 0.62, baseBottomY + ts * 0.34);
+      cctx.lineTo(bx0 + ts * 0.36, baseBottomY + ts * 0.34);
+      cctx.closePath();
+      cctx.fill();
+
+      // Tight deep foundation ambient-occlusion seam along masonry base
+      cctx.fillStyle = 'rgba(12, 10, 8, 0.38)';
+      cctx.fillRect(Math.round(bx0 + ts * 0.08), Math.round(baseBottomY - ts * 0.1), Math.round(bw - ts * 0.16), Math.round(ts * 0.24));
+      cctx.restore();
+
+      // 2. Dressed-limestone foundation terrace apron hugging the building base
+      const apronX = Math.round(bx0 + ts * 0.06);
+      const apronY = Math.round(baseBottomY - ts * 0.22);
+      const apronW = Math.round(bw - ts * 0.12);
+      const apronH = Math.round(ts * 0.44);
+      cctx.fillStyle = '#756d61';
+      cctx.fillRect(apronX - 2, apronY - 2, apronW + 4, apronH + 4);
+      cctx.fillStyle = '#b4ac9e';
+      cctx.fillRect(apronX, apronY, apronW, apronH);
+      cctx.fillStyle = '#d4cdc0';
+      cctx.fillRect(apronX, apronY, apronW, Math.max(2, Math.round(ts * 0.05)));
+      cctx.fillStyle = '#8f877a';
+      cctx.fillRect(apronX, apronY + apronH - Math.max(2, Math.round(ts * 0.06)), apronW, Math.max(2, Math.round(ts * 0.06)));
+      // Vertical terrace stone joints
+      const slabStep = Math.max(14, Math.round(ts * 0.48));
+      cctx.fillStyle = '#827a6e';
+      for (let sx = apronX + slabStep; sx < apronX + apronW - 6; sx += slabStep) {
+        cctx.fillRect(sx, apronY + 1, 2, apronH - 2);
+      }
+
+      // 3. Welcoming paved flagstone entrance walkway connecting doorway straight to town street!
+      const walkW = Math.round((b.w >= 4 ? 1.8 : 1.45) * ts);
+      const walkX = Math.round(doorCx - walkW / 2);
+      const maxSteps = 4;
+      const stepH = Math.round(ts * 0.28);
+      for (let st = 0; st < maxSteps; st++) {
+        const wy = Math.round(baseBottomY + ts * 0.14 + st * stepH);
+        const tileCheckY = Math.floor((wy + stepH * 0.5) / ts);
+        const tileCheckX = Math.floor(doorCx / ts);
+        const targetT = tileAt(tileCheckX, tileCheckY);
+        if (targetT === 'water' || targetT === 'cliff') break;
+        // Stop cleanly once walkway reaches an existing stone road (still paints 1 overlap row for seamless join!)
+        cctx.fillStyle = '#756d61';
+        cctx.fillRect(walkX - 2, wy, walkW + 4, stepH);
+        const paverCols = ['#beb6a8', '#b3ab9d', '#c5bdb0'];
+        const cols = b.w >= 4 ? 3 : 2;
+        const pw = Math.floor((walkW - (cols - 1) * 2) / cols);
+        for (let pc = 0; pc < cols; pc++) {
+          const px0 = walkX + pc * (pw + 2);
+          const curW = pc === cols - 1 ? walkX + walkW - px0 : pw;
+          cctx.fillStyle = paverCols[(st + pc + b.x) % paverCols.length];
+          cctx.fillRect(px0, wy + 1, curW, stepH - 2);
+          cctx.fillStyle = '#ded7ca';
+          cctx.fillRect(px0 + 1, wy + 1, Math.max(1, curW - 2), 2);
+          cctx.fillStyle = '#91897c';
+          cctx.fillRect(px0 + 1, wy + stepH - 3, Math.max(1, curW - 2), 2);
+        }
+        if (targetT === 'stone' && st >= 1) break;
+      }
+
+      // 4. Sculpted corner foundation boxwood shrubs & wildflowers anchoring both front corners to the turf!
+      const drawFoundationBed = (fx: number, fy: number, seed: number) => {
+        const underT = tileAt(Math.floor(fx / ts), Math.floor(fy / ts));
+        if (underT === 'water' || underT === 'stone') return;
+        const rX = Math.round(ts * 0.28);
+        const rY = Math.round(ts * 0.16);
+        cctx.fillStyle = 'rgba(14, 22, 12, 0.34)';
+        cctx.beginPath();
+        cctx.ellipse(fx + 2, fy + 3, rX + 2, rY + 2, 0, 0, Math.PI * 2);
+        cctx.fill();
+        cctx.fillStyle = '#254a1d';
+        cctx.beginPath();
+        cctx.ellipse(fx, fy, rX, rY, 0, 0, Math.PI * 2);
+        cctx.fill();
+        cctx.fillStyle = '#3d752b';
+        cctx.beginPath();
+        cctx.ellipse(fx - 1, fy - 2, Math.round(rX * 0.84), Math.round(rY * 0.8), 0, 0, Math.PI * 2);
+        cctx.fill();
+        cctx.fillStyle = '#62a341';
+        cctx.beginPath();
+        cctx.ellipse(fx - 3, fy - 3, Math.round(rX * 0.5), Math.round(rY * 0.45), 0, 0, Math.PI * 2);
+        cctx.fill();
+        const blossom = seed % 2 === 0 ? '#fde047' : '#f472b6';
+        cctx.fillStyle = blossom;
+        cctx.fillRect(Math.round(fx - 4), Math.round(fy - 3), 3, 3);
+        cctx.fillRect(Math.round(fx + 3), Math.round(fy - 1), 3, 3);
+      };
+      drawFoundationBed(bx0 + ts * 0.28, baseBottomY + ts * 0.2, b.x * 3 + b.y);
+      drawFoundationBed(bx0 + bw - ts * 0.28, baseBottomY + ts * 0.2, b.x * 5 + b.y + 1);
     }
 
     // Bake static groundLayer props (wildflower patches, arcane floor circles, courtyard carpets)
