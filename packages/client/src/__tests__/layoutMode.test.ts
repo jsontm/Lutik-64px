@@ -1,0 +1,348 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeFixedMinimapBox,
+  computeMinimapScale,
+  computeOffscreenCompassPointer,
+  computeXpGainDelta,
+  isTouchTabletOrIpadEnv,
+  resolveLayoutMode,
+  type DeviceEnvSnapshot
+} from '../layoutMode';
+
+describe('Responsive iPad & Touch Tablet Layout Detection', () => {
+  it('activates horizontal-iPhone compact + tablet-touch UX on modern iPadOS Safari (MacIntel + touch)', () => {
+    const ipadLandscape: DeviceEnvSnapshot = {
+      innerWidth: 1180,
+      innerHeight: 820,
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 5,
+      coarsePrimary: true
+    };
+    expect(isTouchTabletOrIpadEnv(ipadLandscape)).toBe(true);
+    expect(resolveLayoutMode(ipadLandscape, 'auto')).toMatchObject({
+      isPhoneViewport: false,
+      isTouchTablet: true,
+      compactPhone: true,
+      tabletTouch: true
+    });
+
+    // Even with a Magic Keyboard + trackpad attached (pointer: fine), iPad still uses iPad UX by default
+    const ipadWithTrackpad: DeviceEnvSnapshot = { ...ipadLandscape, coarsePrimary: false };
+    expect(resolveLayoutMode(ipadWithTrackpad, 'auto')).toMatchObject({
+      compactPhone: true,
+      tabletTouch: true
+    });
+
+    // Portrait iPad Air
+    const ipadPortrait: DeviceEnvSnapshot = { ...ipadLandscape, innerWidth: 820, innerHeight: 1180 };
+    expect(resolveLayoutMode(ipadPortrait, 'auto')).toMatchObject({
+      compactPhone: true,
+      tabletTouch: true
+    });
+
+    // iPad Split View narrow pane falls back to narrow phone proportions
+    const ipadSplitNarrow: DeviceEnvSnapshot = { ...ipadLandscape, innerWidth: 500, innerHeight: 1024 };
+    expect(resolveLayoutMode(ipadSplitNarrow, 'auto')).toMatchObject({
+      isPhoneViewport: true,
+      compactPhone: true,
+      tabletTouch: false
+    });
+  });
+
+  it('activates tablet-touch UX on classic iPad UA and Android touch tablets', () => {
+    const classicIpad: DeviceEnvSnapshot = {
+      innerWidth: 1024,
+      innerHeight: 768,
+      userAgent: 'Mozilla/5.0 (iPad; CPU OS 16_6 like Mac OS X) AppleWebKit/605.1.15',
+      platform: 'iPad',
+      maxTouchPoints: 5,
+      coarsePrimary: true
+    };
+    expect(resolveLayoutMode(classicIpad, 'auto')).toMatchObject({
+      compactPhone: true,
+      tabletTouch: true
+    });
+
+    const androidTablet: DeviceEnvSnapshot = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 10,
+      coarsePrimary: true
+    };
+    expect(resolveLayoutMode(androidTablet, 'auto')).toMatchObject({
+      compactPhone: true,
+      tabletTouch: true
+    });
+  });
+
+  it('keeps Mac and Windows desktops on desktop layout by default', () => {
+    const macDesktop: DeviceEnvSnapshot = {
+      innerWidth: 1440,
+      innerHeight: 900,
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      coarsePrimary: false
+    };
+    expect(resolveLayoutMode(macDesktop, 'auto')).toMatchObject({
+      isTouchTablet: false,
+      compactPhone: false,
+      tabletTouch: false
+    });
+
+    // Windows touchscreen laptop has fine primary pointer (mouse/trackpad)
+    const winTouchLaptop: DeviceEnvSnapshot = {
+      innerWidth: 1366,
+      innerHeight: 768,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0',
+      platform: 'Win32',
+      maxTouchPoints: 10,
+      coarsePrimary: false
+    };
+    expect(resolveLayoutMode(winTouchLaptop, 'auto')).toMatchObject({
+      isTouchTablet: false,
+      compactPhone: false,
+      tabletTouch: false
+    });
+  });
+
+  it('respects explicit compact and desktop user layout preferences', () => {
+    const desktopEnv: DeviceEnvSnapshot = {
+      innerWidth: 1180,
+      innerHeight: 820,
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0',
+      platform: 'Linux x86_64',
+      maxTouchPoints: 0,
+      coarsePrimary: false
+    };
+    expect(resolveLayoutMode(desktopEnv, 'compact')).toMatchObject({
+      compactPhone: true,
+      tabletTouch: true
+    });
+
+    const ipadEnv: DeviceEnvSnapshot = {
+      innerWidth: 1180,
+      innerHeight: 820,
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 5,
+      coarsePrimary: true
+    };
+    expect(resolveLayoutMode(ipadEnv, 'desktop')).toMatchObject({
+      compactPhone: false,
+      tabletTouch: false
+    });
+  });
+
+  it('sizes the minimap slightly smaller in portrait orientation than landscape', () => {
+    // Phone portrait (390x844) renders smaller than desktop (1280x800) and fits well within 34% width
+    const phonePortraitValenhold = computeMinimapScale(390, 844, 44, 36, 1.0);
+    const desktopValenhold = computeMinimapScale(1280, 800, 44, 36, 1.0);
+    expect(phonePortraitValenhold).toBeLessThan(3.0);
+    expect(phonePortraitValenhold * 44).toBeLessThanOrEqual(390 * 0.34 + 1);
+    expect(phonePortraitValenhold).toBeLessThan(desktopValenhold);
+
+    // Tablet portrait (768x1024) is also smaller than tablet landscape (1024x768)
+    const ipadPortrait = computeMinimapScale(768, 1024, 44, 36, 1.0);
+    const ipadLandscape = computeMinimapScale(1024, 768, 44, 36, 1.0);
+    expect(ipadPortrait).toBeLessThan(ipadLandscape);
+
+    // Small zones (Starfall Isle 28x20) also stay compact in portrait vs desktop
+    const phonePortraitStarfall = computeMinimapScale(390, 844, 28, 20, 1.0);
+    const desktopStarfall = computeMinimapScale(1280, 800, 28, 20, 1.0);
+    expect(phonePortraitStarfall).toBeLessThan(3.0);
+    expect(phonePortraitStarfall).toBeLessThan(desktopStarfall);
+  });
+
+  it('keeps the fixed-size player-centered radar minimap identical across every zone size and clear of mobile flasks', () => {
+    const phoneLandscape = computeFixedMinimapBox(844, 390, 1.0);
+    // Identical size regardless of zone dimensions (interior, Mirrorlake, Valenhold, or huge Lv.200 region)
+    expect(phoneLandscape.width).toBe(124);
+    expect(phoneLandscape.height).toBe(84);
+    expect(phoneLandscape.tilePx).toBeGreaterThanOrEqual(3.5);
+    // Stays comfortably above mobile landscape MP flask (header 13 + frame 6 + y0 8 = 27 + 84 = 111 < 148)
+    expect(phoneLandscape.height + 27).toBeLessThan(140);
+
+    // Scales cleanly with user preset S (0.75) vs L (1.35), while staying clamped safely
+    const small = computeFixedMinimapBox(844, 390, 0.75);
+    const large = computeFixedMinimapBox(844, 390, 1.35);
+    expect(small.width).toBeLessThan(phoneLandscape.width);
+    expect(large.width).toBeGreaterThan(phoneLandscape.width);
+    expect(large.height).toBeLessThanOrEqual(Math.round(390 * 0.28));
+
+    // Desktop/tablet gets a crisper larger fixed radar box than phone landscape
+    const desktop = computeFixedMinimapBox(1280, 800, 1.0);
+    expect(desktop.width).toBeGreaterThan(phoneLandscape.width);
+    expect(desktop.height).toBeGreaterThan(phoneLandscape.height);
+  });
+
+  it('hides the Valenhold tutorial compass when the target is on screen and points directly toward off-screen destinations', () => {
+    const ts = 48;
+    // Landscape phone viewport (matches user report screenshots: 852x393)
+    const viewW = 852;
+    const viewH = 393;
+
+    // 1. Standing right beside Keeper Willow (1 tile away) -> beacon is clearly on screen, compass MUST be hidden!
+    const nearWillow = computeOffscreenCompassPointer({
+      worldX: (8 + 0.5) * ts,
+      worldY: (4 + 0.5) * ts,
+      camX: (7 + 0.5) * ts,
+      camY: (4.5 + 0.5) * ts,
+      viewW,
+      viewH,
+      pillW: 132,
+      pillH: 24
+    });
+    expect(nearWillow).toBeNull();
+
+    // 2. Standing 2-3 tiles SW of Valenhold Royal Bank doorway -> doorway is clearly visible on screen, compass MUST be hidden!
+    const nearBank = computeOffscreenCompassPointer({
+      worldX: (9 + 0.5) * ts,
+      worldY: (12 + 0.5) * ts,
+      camX: (7 + 0.5) * ts,
+      camY: (13 + 0.5) * ts,
+      viewW,
+      viewH,
+      pillW: 120,
+      pillH: 24
+    });
+    expect(nearBank).toBeNull();
+
+    // 3. Standing at Harbor Dock (7, 29), Pet Sanctuary is NORTH at (6, 21) -> pill near top edge, arrow pointing UP!
+    const toPetNorth = computeOffscreenCompassPointer({
+      worldX: (6 + 0.5) * ts,
+      worldY: (21 + 0.5) * ts,
+      camX: (7 + 0.5) * ts,
+      camY: (29 + 0.5) * ts,
+      viewW,
+      viewH,
+      pillW: 136,
+      pillH: 24
+    });
+    expect(toPetNorth).not.toBeNull();
+    expect(toPetNorth!.pillCy).toBeLessThan(viewH * 0.35);
+    expect(toPetNorth!.tipY).toBeLessThan(toPetNorth!.pillCy);
+    expect(Math.sin(toPetNorth!.angle)).toBeLessThan(-0.9); // pointing almost straight NORTH (-Y)
+
+    // 4. Standing outside Orin's Forge (14, 6), Grand Library is SOUTHEAST at (29, 28) -> pill bottom-right, arrow pointing DOWN-RIGHT!
+    const toLibrarySE = computeOffscreenCompassPointer({
+      worldX: (29 + 0.5) * ts,
+      worldY: (28 + 0.5) * ts,
+      camX: (14 + 0.5) * ts,
+      camY: (6 + 0.5) * ts,
+      viewW: 1280,
+      viewH: 800,
+      pillW: 140,
+      pillH: 24
+    });
+    expect(toLibrarySE).not.toBeNull();
+    expect(toLibrarySE!.pillCx).toBeGreaterThan(1280 * 0.5);
+    expect(toLibrarySE!.pillCy).toBeGreaterThan(800 * 0.5);
+    expect(toLibrarySE!.tipX).toBeGreaterThan(toLibrarySE!.pillCx);
+    expect(toLibrarySE!.tipY).toBeGreaterThan(toLibrarySE!.pillCy);
+    expect(Math.cos(toLibrarySE!.angle)).toBeGreaterThan(0.4); // EAST (+X)
+    expect(Math.sin(toLibrarySE!.angle)).toBeGreaterThan(0.6); // SOUTH (+Y)
+
+    // 5. Target directly EAST -> pill on right edge, arrow pointing RIGHT (+X, angle ≈ 0)
+    const toEast = computeOffscreenCompassPointer({
+      worldX: (30 + 0.5) * ts,
+      worldY: (15 + 0.5) * ts,
+      camX: (10 + 0.5) * ts,
+      camY: (15 + 0.5) * ts,
+      viewW: 1280,
+      viewH: 800,
+      pillW: 120,
+      pillH: 24
+    });
+    expect(toEast).not.toBeNull();
+    expect(toEast!.pillCx).toBeGreaterThan(1280 * 0.8);
+    expect(toEast!.tipX).toBeGreaterThan(toEast!.pillCx + 60);
+    expect(Math.abs(toEast!.angle)).toBeLessThan(0.05);
+
+    // 6. Target directly WEST -> pill on left edge, arrow pointing LEFT (-X, |angle| ≈ π)
+    const toWest = computeOffscreenCompassPointer({
+      worldX: (2 + 0.5) * ts,
+      worldY: (15 + 0.5) * ts,
+      camX: (22 + 0.5) * ts,
+      camY: (15 + 0.5) * ts,
+      viewW: 1280,
+      viewH: 800,
+      pillW: 120,
+      pillH: 24
+    });
+    expect(toWest).not.toBeNull();
+    expect(toWest!.pillCx).toBeLessThan(1280 * 0.2);
+    expect(toWest!.tipX).toBeLessThan(toWest!.pillCx - 60);
+    expect(Math.abs(Math.abs(toWest!.angle) - Math.PI)).toBeLessThan(0.05);
+  });
+
+  it('computes exact XP gain deltas across normal gains, single level-ups, and multi-level-ups', () => {
+    const xpCurve = (lv: number) => lv * 100;
+
+    // Same level gain (+24 XP from monster kill)
+    expect(
+      computeXpGainDelta({
+        prevLevel: 3,
+        prevXp: 120,
+        prevXpToNext: 300,
+        nextLevel: 3,
+        nextXp: 144,
+        xpForLevel: xpCurve
+      })
+    ).toBe(24);
+
+    // No XP change -> 0
+    expect(
+      computeXpGainDelta({
+        prevLevel: 3,
+        prevXp: 144,
+        prevXpToNext: 300,
+        nextLevel: 3,
+        nextXp: 144,
+        xpForLevel: xpCurve
+      })
+    ).toBe(0);
+
+    // Single level-up (285/300 + 24 XP -> Lv.4 with 9 XP)
+    expect(
+      computeXpGainDelta({
+        prevLevel: 3,
+        prevXp: 285,
+        prevXpToNext: 300,
+        nextLevel: 4,
+        nextXp: 9,
+        xpForLevel: xpCurve
+      })
+    ).toBe(24);
+
+    // Multi-level-up (Lv.1 80/100 -> Lv.3 35/300 => (100 - 80) + 200 + 35 = 255 XP)
+    expect(
+      computeXpGainDelta({
+        prevLevel: 1,
+        prevXp: 80,
+        prevXpToNext: 100,
+        nextLevel: 3,
+        nextXp: 35,
+        xpForLevel: xpCurve
+      })
+    ).toBe(255);
+
+    // Safety on level decrease (e.g. character switch) -> 0
+    expect(
+      computeXpGainDelta({
+        prevLevel: 5,
+        prevXp: 100,
+        prevXpToNext: 500,
+        nextLevel: 1,
+        nextXp: 0,
+        xpForLevel: xpCurve
+      })
+    ).toBe(0);
+  });
+});
+

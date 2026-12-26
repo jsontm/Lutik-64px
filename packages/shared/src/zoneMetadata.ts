@@ -1,0 +1,1093 @@
+import {
+  getCookingStationTier,
+  getSmithingStationMeta,
+  isGrandKitchenNode,
+  isIndoorCookingStation
+} from './skilling.js';
+import type { NpcState, PortalRect, PortalState, ResourceNodeState, TileType, ZoneMapData } from './types.js';
+import { getWorldPropCollider, getZoneWorldProps } from './worldProps.js';
+
+export interface ZoneNpcMetadata {
+  id: string;
+  name: string;
+  role: NpcState['role'];
+}
+
+export interface ZoneMetadataEntry {
+  id: string;
+  name: string;
+  subtitle: string;
+  isSafeZone: boolean;
+  isInterior: boolean;
+  npcs: ZoneNpcMetadata[];
+}
+
+export const TUTORIAL_ISLAND_ZONE_ID = 'tutorial_island';
+export const TUTORIAL_GROVE_ZONE_ID = 'tutorial_grove';
+export const TUTORIAL_RUINS_ZONE_ID = 'tutorial_ruins';
+export const TUTORIAL_HARBOR_ZONE_ID = 'tutorial_harbor';
+export const TUTORIAL_ZONE_IDS = new Set<string>([
+  TUTORIAL_ISLAND_ZONE_ID,
+  TUTORIAL_GROVE_ZONE_ID,
+  TUTORIAL_RUINS_ZONE_ID,
+  TUTORIAL_HARBOR_ZONE_ID
+]);
+export function isTutorialZoneId(zoneId: string | undefined | null): boolean {
+  return Boolean(zoneId && TUTORIAL_ZONE_IDS.has(zoneId));
+}
+export const PLAYER_SPEED_TILES_PER_SEC = 1.78;
+export const VALENHOLD_HARBOR_SPAWN = { x: 7, y: 28 } as const;
+
+export const ZONE_METADATA: Record<string, ZoneMetadataEntry> = {
+  valenhold: {
+    id: 'valenhold',
+    name: 'Valenhold Haven',
+    subtitle: 'Grand Capital • Royal Bank, Forge, Pet Sanctuary, Library & Class Halls',
+    isSafeZone: true,
+    isInterior: false,
+    npcs: [
+      { id: 'npc_pq', name: 'Lyra the Gatekeeper', role: 'pq_guide' },
+      { id: 'npc_healer', name: 'Sister Elara', role: 'healer' },
+      { id: 'npc_slayer', name: 'Vex the Slayer Master', role: 'slayer_master' },
+      { id: 'npc_stylist', name: 'Mira the Royal Stylist', role: 'stylist' },
+      { id: 'npc_exchange', name: 'Clerk Aurelia (Grand Exchange)', role: 'exchange_clerk' },
+      { id: 'npc_merchant', name: 'Bram the Quartermaster', role: 'merchant' },
+      { id: 'board_valenhold', name: 'Valenhold Quest Board', role: 'quest_board' }
+    ]
+  },
+  mirrorlake: {
+    id: 'mirrorlake',
+    name: 'Mirrorlake Shores',
+    subtitle: "Peaceful Cove • Barnaby's Boathouse, 4 Fishing Piers & Lakeside Hearth",
+    isSafeZone: true,
+    isInterior: false,
+    npcs: [{ id: 'npc_angler', name: 'Old Barnaby the Angler', role: 'skilling_vendor' }]
+  },
+  whisperwood: {
+    id: 'whisperwood',
+    name: 'Whisperwood Grove',
+    subtitle: 'Peaceful Forest • Sunlit Timberlands, Silver Stream & Rowan’s Logging Camp',
+    isSafeZone: true,
+    isInterior: false,
+    npcs: [{ id: 'npc_woodsman', name: 'Forester Rowan', role: 'skilling_vendor' }]
+  },
+  ironpeak: {
+    id: 'ironpeak',
+    name: 'Ironpeak Quarry',
+    subtitle: 'Peaceful Quarry • Deep Ore Seams, East Blast Smelter & Quarry Forge',
+    isSafeZone: true,
+    isInterior: false,
+    npcs: [
+      { id: 'npc_miner', name: 'Master Miner Torin', role: 'miner' },
+      { id: 'npc_prospector_durn', name: 'Old Prospector Durn', role: 'explorer' }
+    ]
+  },
+  ironpeak_depths: {
+    id: 'ironpeak_depths',
+    name: 'Ironpeak Deep Shafts',
+    subtitle: 'Era 1 Wild Cavern • Lv. 10–15 Rich Mithril/Iron Galleries, Crystal Pool & Rune Shafts',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: []
+  },
+  starlight_cove: {
+    id: 'starlight_cove',
+    name: 'Starlight Cove',
+    subtitle: 'Quest-Unlocked Sanctuary • Deep Waters & Ancient Elderwoods',
+    isSafeZone: true,
+    isInterior: false,
+    npcs: []
+  },
+  starlight_shoals: {
+    id: 'starlight_shoals',
+    name: 'Starlight Shoals',
+    subtitle: 'Era 6 Astral Reef • Lv. 101–120 Tidal Stalkers, Tidecallers & Astral Leviathan Guards',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: []
+  },
+  meadows: {
+    id: 'meadows',
+    name: 'Whispering Meadows',
+    subtitle: 'Era 1 Heartland Valley • Lv. 1–8 Slime Shallows, Old Mill & Boar Wallows',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: [
+      { id: 'npc_miller_tobias', name: 'Miller Tobias', role: 'explorer' },
+      { id: 'board_meadows', name: 'Meadows Hunter Post', role: 'quest_board' }
+    ]
+  },
+  sunbrook_crossing: {
+    id: 'sunbrook_crossing',
+    name: 'Sunbrook Crossing',
+    subtitle: 'Era 1 River Valley & Orchards • Lv. 4–10 Multi-Skill Fishing, Ore Bluffs & Timber',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: [{ id: 'npc_scout_mara', name: 'Scout Mara', role: 'explorer' }]
+  },
+  briarwood_thicket: {
+    id: 'briarwood_thicket',
+    name: 'Briarwood Thicket',
+    subtitle: 'Era 1 Deep Woodland • Lv. 9–16 Spider Hollow, Wolf Ridge & Moss Troll Stronghold',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: [
+      { id: 'npc_ranger_kaelen', name: 'Ranger Kaelen', role: 'explorer' },
+      { id: 'board_briarwood', name: 'Briarwood Frontier Board', role: 'quest_board' }
+    ]
+  },
+  blightwood_glade: {
+    id: 'blightwood_glade',
+    name: 'Blightwood Glade',
+    subtitle: 'Era 1 Ancient Ruin Hollow • Lv. 13–18 Elderwood Ring, Rune Monoliths & Deep Moat',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: [{ id: 'npc_warden_sylvi', name: 'Warden Sylvi', role: 'explorer' }]
+  },
+  goblin_outpost: {
+    id: 'goblin_outpost',
+    name: 'Goblin Outpost',
+    subtitle: 'Era 2 Raider Stockade • Lv. 21–30 Goblin Footmen & Raiders',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: [
+      { id: 'npc_dren', name: 'Scout Captain Dren', role: 'explorer' },
+      { id: 'board_goblin_outpost', name: 'Outpost Bounty Board', role: 'quest_board' }
+    ]
+  },
+  sunken_catacombs: {
+    id: 'sunken_catacombs',
+    name: 'Sunken Catacombs',
+    subtitle: 'Era 2 Undead Crypts • Lv. 31–40 Skeleton Swordsmen, Crypt Guards & Archers',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: []
+  },
+  ruins: {
+    id: 'ruins',
+    name: 'Ashen Ruins',
+    subtitle: 'Era 3 Warfront Battlegrounds • Lv. 41–50 Orc Marauders & Ember Imps',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: [
+      { id: 'npc_kaelen', name: 'Vanguard Marshal Kaelen', role: 'explorer' },
+      { id: 'board_ruins', name: 'Shattered Citadel Warboard', role: 'quest_board' }
+    ]
+  },
+  ashen_citadel: {
+    id: 'ashen_citadel',
+    name: 'Ashen Citadel',
+    subtitle: 'Era 3 Cursed Sanctum Keep • Lv. 51–60 Crypt Dreadblades & Iron Golems',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: []
+  },
+  sunscorched_dunes: {
+    id: 'sunscorched_dunes',
+    name: 'Sunscorched Dunes',
+    subtitle: 'Era 4 Desert Frontier • Lv. 61–70 Mirage Oasis & Nomad Camp',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: [
+      { id: 'npc_zahra', name: 'Nomad Sage Zahra', role: 'apothecary' },
+      { id: 'board_sunscorched_dunes', name: 'Oasis Caravan Quest Board', role: 'quest_board' }
+    ]
+  },
+  mirage_canyon: {
+    id: 'mirage_canyon',
+    name: 'Mirage Canyon',
+    subtitle: 'Era 4 Red-Sand Badlands • Lv. 71–80 Mirage Stalkers & Sand Djinns',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: []
+  },
+  frostpeak_summit: {
+    id: 'frostpeak_summit',
+    name: 'Frostpeak Summit',
+    subtitle: 'Era 5 Alpine Proving Grounds • Lv. 81–90 Frost Yetis & Glacier Wyrms',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: [
+      { id: 'npc_eirik', name: 'Frostwarden Eirik', role: 'explorer' },
+      { id: 'board_frostpeak', name: 'Frostpeak Watch Board', role: 'quest_board' }
+    ]
+  },
+  glacier_ridge: {
+    id: 'glacier_ridge',
+    name: 'Glacier Ridge',
+    subtitle: 'Era 5 Frozen Vanguard Pass • Lv. 91–100 Rime Knights & Glacier Wyrms',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: []
+  },
+  obsidian_caldera: {
+    id: 'obsidian_caldera',
+    name: 'Obsidian Caldera',
+    subtitle: 'Era 7 Volcanic Rim • Lv. 121–132 Magma Hounds & Pyro Acolytes',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: [
+      { id: 'npc_ash_watcher', name: 'Ash-Watcher Ignis', role: 'explorer' },
+      { id: 'board_caldera', name: 'Caldera Watch Board', role: 'quest_board' }
+    ]
+  },
+  caldera_core: {
+    id: 'caldera_core',
+    name: 'Caldera Core',
+    subtitle: 'Era 7 Volcanic Apex Lair • Lv. 133–140 Ash Sentinels & Infernal Behemoths',
+    isSafeZone: false,
+    isInterior: false,
+    npcs: []
+  },
+  valenhold_bank: {
+    id: 'valenhold_bank',
+    name: 'Valenhold Royal Bank',
+    subtitle: 'Safe Vault • Speak with Vaultkeeper Cedric to Store & Withdraw Items',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: [{ id: 'npc_banker', name: 'Vaultkeeper Cedric', role: 'banker' }]
+  },
+  valenhold_forge: {
+    id: 'valenhold_forge',
+    name: "Orin's Grand Smithy & Foundry",
+    subtitle: 'Indoor Master Foundry (Tier 3) • Walk-Around Smelter, Horned Anvil, Armor Bench & Gear Enhancing',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: [{ id: 'npc_blacksmith', name: 'Orin the Forgemaster', role: 'blacksmith' }]
+  },
+  valenhold_pet_sanctuary: {
+    id: 'valenhold_pet_sanctuary',
+    name: 'Valenhold Pet Sanctuary',
+    subtitle: 'Companion Lodge & Royal Stables • Speak with Keeper Willow for Pets & Mounts',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: [{ id: 'npc_pet_keeper', name: 'Keeper Willow (Pet Sanctuary)', role: 'pet_keeper' }]
+  },
+  mirrorlake_boathouse: {
+    id: 'mirrorlake_boathouse',
+    name: "Barnaby's Boathouse",
+    subtitle: 'Lakeside Tackle Cabin • Weathered Nets, Spare Rods & Cold Silt Bench',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: [{ id: 'npc_finn_boathouse', name: 'Dockhand Finn', role: 'skilling_vendor' }]
+  },
+  valenhold_library: {
+    id: 'valenhold_library',
+    name: 'Valenhold Grand Library',
+    subtitle: 'Archives of Lutik • Speak with Archivist Aldous for Monster Bestiary & Drop Rates',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: [{ id: 'npc_librarian', name: 'Archivist Aldous (Grand Librarian)', role: 'librarian' }]
+  },
+  valenhold_hall: {
+    id: 'valenhold_hall',
+    name: "Valenhold Adventurers' Hall & Tavern Kitchen",
+    subtitle: 'Indoor Grand Tavern Kitchen (Tier 3) • Multi-Station Culinary Wing & Banquet Hall',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: []
+  },
+  valenhold_sanctuary: {
+    id: 'valenhold_sanctuary',
+    name: 'Sanctuary Apothecary',
+    subtitle: 'Peaceful Healing Hall • Restoration Basin & Herbs',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: []
+  },
+  valenhold_shop: {
+    id: 'valenhold_shop',
+    name: "Bram's Provisioner Store",
+    subtitle: 'General Store Interior • Potions, Scrolls & Adventuring Supplies',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: []
+  },
+  valenhold_salon: {
+    id: 'valenhold_salon',
+    name: "Mira's Royal Boutique",
+    subtitle: 'Royal Salon Interior • Haircuts, Cloak Dyes & Heraldic Titles',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: []
+  },
+  valenhold_wizard_tower: {
+    id: 'valenhold_wizard_tower',
+    name: "Archmage's Arcane Tower",
+    subtitle: 'Magical Tower Sanctum • Speak with Archmage Selene for Wizard Mastery',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: [{ id: 'npc_instructor_wizard', name: 'Archmage Selene (Wizard Master)', role: 'job_instructor' }]
+  },
+  valenhold_knight_fortress: {
+    id: 'valenhold_knight_fortress',
+    name: "Knight's Fortress",
+    subtitle: 'Valenhold Bastion Keep • Speak with Sir Gareth for Knight Mastery',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: [{ id: 'npc_instructor_knight', name: 'Sir Gareth (Knight Master)', role: 'job_instructor' }]
+  },
+  valenhold_archery_tower: {
+    id: 'valenhold_archery_tower',
+    name: "Ranger's Archery Tower",
+    subtitle: 'Watchtower Range • Speak with Huntmaster Cael for Bowman Mastery',
+    isSafeZone: true,
+    isInterior: true,
+    npcs: [{ id: 'npc_instructor_ranger', name: 'Huntmaster Cael (Bowman Master)', role: 'job_instructor' }]
+  },
+  lair_slime_crack: {
+    id: 'lair_slime_crack',
+    name: 'Slime Crack',
+    subtitle: 'Hidden Cave Pocket • Lv. 2–5 Emerald & Crystal Slimes',
+    isSafeZone: false,
+    isInterior: true,
+    npcs: []
+  },
+  lair_mill_cellar: {
+    id: 'lair_mill_cellar',
+    name: 'Old Mill Cellar',
+    subtitle: 'Underground Granary Vault • Lv. 3–5 Cellar Gnawers',
+    isSafeZone: false,
+    isInterior: true,
+    npcs: []
+  },
+  lair_whisper_hollow: {
+    id: 'lair_whisper_hollow',
+    name: 'Mossy Tree Hollow',
+    subtitle: 'Heartwood Root Den • Lv. 4–6 Timber Beetles',
+    isSafeZone: false,
+    isInterior: true,
+    npcs: []
+  },
+  lair_prospector_shaft: {
+    id: 'lair_prospector_shaft',
+    name: 'Collapsed Mine Pocket',
+    subtitle: 'Forgotten Quarry Drift • Lv. 8–11 Quarry Bats & Moss Golem',
+    isSafeZone: false,
+    isInterior: true,
+    npcs: []
+  },
+  lair_goblin_hut: {
+    id: 'lair_goblin_hut',
+    name: 'Goblin Raider Hut',
+    subtitle: 'Smoky Bandit Hideout • Lv. 8–11 Goblin Looters',
+    isSafeZone: false,
+    isInterior: true,
+    npcs: []
+  },
+  lair_spider_hollow: {
+    id: 'lair_spider_hollow',
+    name: 'Spider Hollow',
+    subtitle: 'Web-Draped Silk Cavern • Lv. 11–15 Briar Spiders & Broodspinner',
+    isSafeZone: false,
+    isInterior: true,
+    npcs: []
+  },
+  lair_blight_burrow: {
+    id: 'lair_blight_burrow',
+    name: 'Blighted Root Cavern',
+    subtitle: 'Twilight Fungal Sanctum • Lv. 15–18 Moss Trolls & Spore Wardens',
+    isSafeZone: false,
+    isInterior: true,
+    npcs: []
+  }
+};
+
+export const LAIR_PARENT_ZONE: Record<string, string> = {
+  lair_slime_crack: 'meadows',
+  lair_mill_cellar: 'meadows',
+  lair_whisper_hollow: 'whisperwood',
+  lair_prospector_shaft: 'ironpeak',
+  lair_goblin_hut: 'sunbrook_crossing',
+  lair_spider_hollow: 'briarwood_thicket',
+  lair_blight_burrow: 'blightwood_glade'
+};
+
+/** Maps every enterable building interior (including Valenhold halls and Mirrorlake Boathouse) to its parent overworld zone. */
+export const INTERIOR_PARENT_ZONE: Record<string, string> = {
+  valenhold_bank: 'valenhold',
+  valenhold_forge: 'valenhold',
+  valenhold_pet_sanctuary: 'valenhold',
+  valenhold_library: 'valenhold',
+  valenhold_hall: 'valenhold',
+  valenhold_sanctuary: 'valenhold',
+  valenhold_shop: 'valenhold',
+  valenhold_salon: 'valenhold',
+  valenhold_wizard_tower: 'valenhold',
+  valenhold_knight_fortress: 'valenhold',
+  valenhold_archery_tower: 'valenhold',
+  mirrorlake_boathouse: 'mirrorlake'
+};
+
+/** Returns true if a zoneId is an enterable building interior, Guild Hall, or hidden lair sub-zone. */
+export function isInteriorZone(zoneId: string | null | undefined): boolean {
+  if (!zoneId) return false;
+  if (INTERIOR_PARENT_ZONE[zoneId] || LAIR_PARENT_ZONE[zoneId]) return true;
+  if (zoneId.startsWith('valenhold_') || zoneId.startsWith('guild_hall_')) return true;
+  return Boolean(ZONE_METADATA[zoneId]?.isInterior);
+}
+
+/** Returns true if a zoneId is an enterable building interior (excluding underground lairs). */
+export function isBuildingInteriorZone(zoneId: string | null | undefined): boolean {
+  if (!zoneId) return false;
+  if (LAIR_PARENT_ZONE[zoneId]) return false;
+  return Boolean(
+    INTERIOR_PARENT_ZONE[zoneId] ||
+      zoneId.startsWith('valenhold_') ||
+      zoneId.startsWith('guild_hall_') ||
+      ZONE_METADATA[zoneId]?.isInterior
+  );
+}
+
+/** Resolves any building interior, Guild Hall, or hidden lair zoneId to its parent overworld zoneId. */
+export function getParentOverworldZone(zoneId: string | null | undefined): string {
+  if (!zoneId) return 'valenhold';
+  if (INTERIOR_PARENT_ZONE[zoneId]) return INTERIOR_PARENT_ZONE[zoneId];
+  if (LAIR_PARENT_ZONE[zoneId]) return LAIR_PARENT_ZONE[zoneId];
+  if (zoneId.startsWith('valenhold_') || zoneId.startsWith('guild_hall_')) return 'valenhold';
+  return zoneId;
+}
+
+export function getPortalRect(portal: PortalState): PortalRect {
+  if (portal.rect) return portal.rect;
+  return {
+    minX: portal.x - 0.1,
+    minY: portal.y - 0.1,
+    maxX: portal.x + 1.1,
+    maxY: portal.y + 1.1
+  };
+}
+
+export function isPointInPortal(px: number, py: number, portal: PortalState): boolean {
+  if (portal.rect) {
+    const cx = px + 0.5;
+    const cy = portal.style === 'door' && portal.edge === 'north' ? py + 0.8 : py + 0.5;
+    return cx >= portal.rect.minX && cx <= portal.rect.maxX && cy >= portal.rect.minY && cy <= portal.rect.maxY;
+  }
+  return Math.hypot(portal.x - px, portal.y - py) <= 0.62;
+}
+
+export function distanceToPortal(px: number, py: number, portal: PortalState): number {
+  const r = getPortalRect(portal);
+  const cx = px + 0.5;
+  const cy = portal.style === 'door' && portal.edge === 'north' ? py + 0.8 : py + 0.5;
+  const clampedX = Math.max(r.minX, Math.min(r.maxX, cx));
+  const clampedY = Math.max(r.minY, Math.min(r.maxY, cy));
+  return Math.hypot(cx - clampedX, cy - clampedY);
+}
+
+export type SignpostTheme = 'wood' | 'driftwood' | 'bone' | 'ice' | 'stone' | 'sandstone' | 'starlight' | 'obsidian';
+
+export function getZoneSignpostTheme(
+  map: Pick<ZoneMapData, 'id' | 'tiles' | 'isInstance' | 'isProceduralRift'>
+): SignpostTheme {
+  switch (map.id) {
+    case 'valenhold':
+    case 'tutorial_island':
+    case 'meadows':
+    case 'sunbrook_crossing':
+    case 'whisperwood':
+    case 'briarwood_thicket':
+    case 'blightwood_glade':
+    case 'goblin_outpost':
+      return 'wood';
+    case 'mirrorlake':
+      return 'driftwood';
+    case 'ruins':
+    case 'sunken_catacombs':
+    case 'ashen_citadel':
+      return 'bone';
+    case 'frostpeak_summit':
+    case 'glacier_ridge':
+      return 'ice';
+    case 'ironpeak':
+    case 'ironpeak_depths':
+      return 'stone';
+    case 'sunscorched_dunes':
+    case 'mirage_canyon':
+      return 'sandstone';
+    case 'starlight_cove':
+    case 'starlight_shoals':
+      return 'starlight';
+    case 'obsidian_caldera':
+    case 'caldera_core':
+      return 'obsidian';
+    default: {
+      let cryptCount = 0;
+      let sanctumCount = 0;
+      let snowIceCount = 0;
+      let sandCount = 0;
+      for (const row of map.tiles) {
+        for (const tile of row) {
+          if (tile === 'floor_crypt') cryptCount++;
+          else if (tile === 'floor_sanctum') sanctumCount++;
+          else if (tile === 'snow' || tile === 'ice') snowIceCount++;
+          else if (tile === 'sand') sandCount++;
+        }
+      }
+      if (snowIceCount > 0 && snowIceCount >= Math.max(cryptCount, sanctumCount, sandCount)) return 'ice';
+      if (cryptCount > 0 && cryptCount >= sanctumCount) return 'bone';
+      if (sanctumCount > 0) return 'starlight';
+      if (sandCount > 0) return 'sandstone';
+      return map.isInstance || map.isProceduralRift ? 'bone' : 'wood';
+    }
+  }
+}
+
+export interface PortalSignpostPos {
+  x: number;
+  y: number;
+  direction: 'north' | 'south' | 'east' | 'west';
+}
+
+export interface SolidTileRect {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+const SOLID_TILES = new Set<TileType>(['water', 'wall', 'cliff', 'tree', 'fountain']);
+// Foot-anchored collision box matching visual boots & ground shadow (x+0.5, y+0.96)
+// so tall 2.5D structures (trees, fountains, cottages) never create invisible walls in front of them!
+const PLAYER_FOOT_HALF_W = 0.25;
+const PLAYER_FOOT_MIN_Y = 0.66;
+const PLAYER_FOOT_MAX_Y = 0.96;
+
+export function getPlayerFootBox(x: number, y: number): SolidTileRect {
+  return {
+    minX: x + 0.5 - PLAYER_FOOT_HALF_W,
+    maxX: x + 0.5 + PLAYER_FOOT_HALF_W,
+    minY: y + PLAYER_FOOT_MIN_Y,
+    maxY: y + PLAYER_FOOT_MAX_Y
+  };
+}
+
+/**
+ * Returns the exact visual base collision rectangle for a solid tile in world tile coords,
+ * or null if the tile is walkable. Adjacent solid tiles seal their shared edges so forest
+ * borders and walls remain 100% leak-proof while exposed edges hug the real trunk, basin, or wall!
+ */
+export function getSolidTileCollider(map: ZoneMapData, tx: number, ty: number): SolidTileRect | null {
+  if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) {
+    return { minX: tx, minY: ty, maxX: tx + 1, maxY: ty + 1 };
+  }
+  const tile = map.tiles[ty][tx];
+  if (!SOLID_TILES.has(tile)) return null;
+
+  const sealsEdge = (nx: number, ny: number): boolean =>
+    nx < 0 || ny < 0 || nx >= map.width || ny >= map.height || SOLID_TILES.has(map.tiles[ny][nx]);
+
+  let leftInset = 0;
+  let rightInset = 0;
+  let topInset = 0;
+  let bottomInset = 0;
+
+  if (tile === 'tree') {
+    // Matches 44x56 tree trunk + root base (x: +0.24..+0.76, y: +0.56..+0.94); canopy overhead stays clear!
+    leftInset = 0.24;
+    rightInset = 0.24;
+    topInset = 0.56;
+    bottomInset = 0.06;
+  } else if (tile === 'fountain') {
+    // Matches 32x32 elliptical carved stone fountain basin (x: +0.08..+0.92, y: +0.20..+0.86)
+    leftInset = 0.08;
+    rightInset = 0.08;
+    topInset = 0.2;
+    bottomInset = 0.14;
+  } else if (tile === 'wall') {
+    if (map.id === 'valenhold') {
+      // Valenhold outdoor cottage/tower timber facade & roof overhang margins
+      leftInset = 0.18;
+      rightInset = 0.18;
+      topInset = 0.25;
+      bottomInset = 0.1;
+    } else {
+      // Dungeon & interior masonry walls
+      leftInset = 0.04;
+      rightInset = 0.04;
+      topInset = 0.06;
+      bottomInset = 0.04;
+    }
+  } else if (tile === 'water') {
+    // Tight shoreline inset matching scalloped grassy bank lip so boots stay dry right up to the bank
+    leftInset = 0.06;
+    rightInset = 0.06;
+    topInset = 0.06;
+    bottomInset = 0.06;
+  }
+
+  return {
+    minX: sealsEdge(tx - 1, ty) ? tx : tx + leftInset,
+    maxX: sealsEdge(tx + 1, ty) ? tx + 1 : tx + 1 - rightInset,
+    minY: sealsEdge(tx, ty - 1) ? ty : ty + topInset,
+    maxY: sealsEdge(tx, ty + 1) ? ty + 1 : ty + 1 - bottomInset
+  };
+}
+
+export function getResourceNodeColliders(
+  node: Pick<ResourceNodeState, 'kind' | 'x' | 'y' | 'hp' | 'depletedUntil'> &
+    Partial<Pick<ResourceNodeState, 'id' | 'tierId'>>,
+  nowMs?: number
+): SolidTileRect[] {
+  const depleted = node.hp <= 0 || (typeof nowMs === 'number' && node.depletedUntil > nowMs);
+  const nx = node.x;
+  const ny = node.y;
+  switch (node.kind) {
+    case 'tree':
+      // Harvestable timber tree trunk base (or compact stump when felled)
+      return [
+        depleted
+          ? { minX: nx + 0.24, maxX: nx + 0.76, minY: ny + 0.56, maxY: ny + 0.92 }
+          : { minX: nx + 0.24, maxX: nx + 0.76, minY: ny + 0.56, maxY: ny + 0.94 }
+      ];
+    case 'ore_vein':
+      return [
+        depleted
+          ? { minX: nx + 0.24, maxX: nx + 0.76, minY: ny + 0.56, maxY: ny + 0.9 }
+          : { minX: nx + 0.14, maxX: nx + 0.86, minY: ny + 0.42, maxY: ny + 0.92 }
+      ];
+    case 'rune_essence_rock':
+      return [
+        depleted
+          ? { minX: nx + 0.24, maxX: nx + 0.76, minY: ny + 0.56, maxY: ny + 0.9 }
+          : { minX: nx + 0.18, maxX: nx + 0.82, minY: ny + 0.44, maxY: ny + 0.92 }
+      ];
+    case 'rune_altar':
+      return [{ minX: nx + 0.12, maxX: nx + 0.88, minY: ny + 0.36, maxY: ny + 0.92 }];
+    case 'cauldron':
+      return [{ minX: nx + 0.16, maxX: nx + 0.84, minY: ny + 0.42, maxY: ny + 0.92 }];
+    case 'campfire': {
+      const stationTier = getCookingStationTier(node.id, node.tierId);
+      if (stationTier <= 1) {
+        return [{ minX: nx + 0.12, maxX: nx + 0.88, minY: ny + 0.36, maxY: ny + 0.9 }];
+      }
+      const isIndoor = isIndoorCookingStation(node.id, node.tierId);
+      const isGrand = isGrandKitchenNode(node.id);
+      if (isIndoor) {
+        // Indoor Grand Tavern / Guild Master Kitchen: West Butcher Prep Island + Central Hearth Kitchen + East Copper Cauldron Range
+        return [
+          { minX: nx - 1.6, maxX: nx - 0.55, minY: ny + 0.12, maxY: ny + 0.9 },
+          { minX: nx - 0.58, maxX: nx + 1.58, minY: ny + 0.12, maxY: ny + 0.9 },
+          { minX: nx + 1.65, maxX: nx + 2.7, minY: ny + 0.12, maxY: ny + 0.9 }
+        ];
+      }
+      if (isGrand) {
+        // Grand Outdoor Brick Kitchen (72x48 sprite: wooden prep counter + brick hearth oven, front brick apron stays walkable!)
+        return [{ minX: nx - 0.58, maxX: nx + 1.58, minY: ny + 0.12, maxY: ny + 0.9 }];
+      }
+      // Compact Field Kitchen (54x44 sprite: prep counter + stone field oven)
+      return [{ minX: nx - 0.32, maxX: nx + 1.32, minY: ny + 0.14, maxY: ny + 0.9 }];
+    }
+    case 'anvil': {
+      const smithMeta = getSmithingStationMeta(node.id, node.tierId);
+      if (smithMeta.isIndoor) {
+        // Indoor Grand Master Foundry: West Blast Smelter + Center Anvil/Forge + East Armorer's Bench + Far-East Grindstone + Front-East Quench Barrel
+        return [
+          { minX: nx - 2.12, maxX: nx - 0.24, minY: ny + 0.12, maxY: ny + 0.92 },
+          { minX: nx - 0.2, maxX: nx + 1.2, minY: ny + 0.16, maxY: ny + 0.92 },
+          { minX: nx + 1.25, maxX: nx + 2.25, minY: ny + 0.18, maxY: ny + 0.92 },
+          { minX: nx + 2.38, maxX: nx + 3.12, minY: ny + 0.44, maxY: ny + 0.94 },
+          { minX: nx + 2.46, maxX: nx + 3.16, minY: ny + 0.78, maxY: ny + 1.22 }
+        ];
+      }
+      if (smithMeta.role === 'smelter') {
+        // Outdoor Blast Smelter Kiln & Ingot Mold Table + East Oak Quench Barrel
+        return [
+          { minX: nx - 0.45, maxX: nx + 1.45, minY: ny + 0.12, maxY: ny + 0.92 },
+          { minX: nx + 1.58, maxX: nx + 2.3, minY: ny + 0.44, maxY: ny + 0.94 }
+        ];
+      }
+      // Outdoor Quarry Forge & Anvil + West Quench Barrel + East Sandstone Grindstone
+      return [
+        { minX: nx - 1.1, maxX: nx - 0.38, minY: ny + 0.44, maxY: ny + 0.94 },
+        { minX: nx - 0.2, maxX: nx + 1.2, minY: ny + 0.16, maxY: ny + 0.92 },
+        { minX: nx + 1.38, maxX: nx + 2.14, minY: ny + 0.44, maxY: ny + 0.94 }
+      ];
+    }
+    case 'fishing_spot':
+    case 'herb_patch':
+    default:
+      return [];
+  }
+}
+
+export function getResourceNodeCollider(
+  node: Pick<ResourceNodeState, 'kind' | 'x' | 'y' | 'hp' | 'depletedUntil'> &
+    Partial<Pick<ResourceNodeState, 'id' | 'tierId'>>,
+  nowMs?: number
+): SolidTileRect | null {
+  const list = getResourceNodeColliders(node, nowMs);
+  if (list.length === 0) return null;
+  if (list.length === 1) return list[0];
+  // Return the central workstation rect when callers expect a single bounding box
+  return list[1] ?? list[0];
+}
+
+export function isTileWalkable(map: ZoneMapData, x: number, y: number): boolean {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  if (ix < 0 || iy < 0 || ix >= map.width || iy >= map.height) return false;
+  return !SOLID_TILES.has(map.tiles[iy][ix]);
+}
+
+export function isBoxWalkable(map: ZoneMapData, x: number, y: number): boolean {
+  const foot = getPlayerFootBox(x, y);
+  if (foot.minX < 0 || foot.maxX > map.width || foot.minY < 0 || foot.maxY > map.height) {
+    return false;
+  }
+  // Keep hero's upper body on-map along open north roads
+  if (y < -0.18) {
+    return false;
+  }
+  const startTx = Math.floor(foot.minX);
+  const endTx = Math.floor(Math.max(foot.minX, foot.maxX - 1e-6));
+  const startTy = Math.floor(foot.minY);
+  const endTy = Math.floor(Math.max(foot.minY, foot.maxY - 1e-6));
+
+  for (let ty = startTy; ty <= endTy; ty++) {
+    for (let tx = startTx; tx <= endTx; tx++) {
+      const solid = getSolidTileCollider(map, tx, ty);
+      if (!solid) continue;
+      if (foot.maxX > solid.minX && foot.minX < solid.maxX && foot.maxY > solid.minY && foot.minY < solid.maxY) {
+        return false;
+      }
+    }
+  }
+
+  // Physical skilling & crafting structures (trees, rocks, altars, cauldrons, multi-tile cooking kitchens & smithing foundries)
+  const nodes = map.resourceNodes;
+  if (nodes && nodes.length > 0) {
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      const padX = node.kind === 'campfire' || node.kind === 'anvil' ? 3.5 : 1.0;
+      const padY = node.kind === 'anvil' ? 1.5 : 1.0;
+      if (
+        node.x + padX < foot.minX ||
+        node.x - padX > foot.maxX ||
+        node.y + padY < foot.minY ||
+        node.y - 0.5 > foot.maxY
+      ) {
+        continue;
+      }
+      const solids = getResourceNodeColliders(node);
+      for (let s = 0; s < solids.length; s++) {
+        const solid = solids[s];
+        if (foot.maxX > solid.minX && foot.minX < solid.maxX && foot.maxY > solid.minY && foot.minY < solid.maxY) {
+          return false;
+        }
+      }
+    }
+  }
+
+  // Physical world & interior props (fences, tree stumps, boulders, braziers, counters, tables, crates, shelves, racks, minecarts)
+  const props = getZoneWorldProps(map.id);
+  if (props && props.length > 0) {
+    for (let i = 0; i < props.length; i++) {
+      const prop = props[i];
+      if (prop.groundLayer) continue;
+      if (prop.x + 1.2 < foot.minX || prop.x - 0.2 > foot.maxX || prop.y + 1.2 < foot.minY || prop.y > foot.maxY) {
+        continue;
+      }
+      const solid = getWorldPropCollider(prop);
+      if (!solid) continue;
+      if (foot.maxX > solid.minX && foot.minX < solid.maxX && foot.maxY > solid.minY && foot.minY < solid.maxY) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Finds the nearest walkable coordinate around (x, y) so returning players whose saved
+ * location overlaps a newly solid structure are gently nudged onto the closest open spot
+ * instead of getting stuck or teleported across the map.
+ */
+export function findNearestWalkablePos(map: ZoneMapData, x: number, y: number): { x: number; y: number } {
+  if (Number.isFinite(x) && Number.isFinite(y) && isBoxWalkable(map, x, y)) {
+    return { x, y };
+  }
+  if (Number.isFinite(x) && Number.isFinite(y)) {
+    // Prefer nudging south first (front apron of kitchens/counters/walls), then spiral radially
+    const radii = [0.4, 0.75, 1.1, 1.5, 2.0, 2.6, 3.2];
+    const dirs: Array<[number, number]> = [
+      [0, 1],
+      [-0.5, 1],
+      [0.5, 1],
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [-1, 1],
+      [1, 1],
+      [-1, -1],
+      [1, -1]
+    ];
+    for (const r of radii) {
+      for (const [dx, dy] of dirs) {
+        const mag = Math.hypot(dx, dy);
+        const cx = x + (dx / mag) * r;
+        const cy = y + (dy / mag) * r;
+        if (isBoxWalkable(map, cx, cy)) {
+          return { x: Number(cx.toFixed(2)), y: Number(cy.toFixed(2)) };
+        }
+      }
+    }
+  }
+  return { x: map.spawnX, y: map.spawnY };
+}
+
+export function isCloseGatherNodeKind(kind: ResourceNodeState['kind']): boolean {
+  return kind === 'herb_patch' || kind === 'ore_vein' || kind === 'tree' || kind === 'rune_essence_rock';
+}
+
+export function getResourceNodeInteractRange(kind: ResourceNodeState['kind']): number {
+  if (kind === 'fishing_spot') return 2.35;
+  if (kind === 'campfire' || kind === 'anvil' || kind === 'cauldron' || kind === 'rune_altar') return 1.85;
+  return 1.22;
+}
+
+/**
+ * Picks the cleanest walkable standing spot flush beside a resource node so players visibly
+ * kneel beside herbs or swing directly into ore veins, trees, and rune rocks rather than
+ * harvesting empty air from tiles away.
+ */
+export function findBestResourceGatherSpot(
+  map: ZoneMapData,
+  node: Pick<ResourceNodeState, 'kind' | 'x' | 'y'>,
+  fromX: number,
+  fromY: number
+): { x: number; y: number } | null {
+  const pickClosestWalkable = (points: Array<{ x: number; y: number }>): { x: number; y: number } | null => {
+    const valid = points.filter((p) => isBoxWalkable(map, p.x, p.y));
+    if (valid.length === 0) return null;
+    valid.sort((a, b) => Math.hypot(a.x - fromX, a.y - fromY) - Math.hypot(b.x - fromX, b.y - fromY));
+    return { x: Number(valid[0].x.toFixed(2)), y: Number(valid[0].y.toFixed(2)) };
+  };
+
+  if (isCloseGatherNodeKind(node.kind)) {
+    const sideOffset =
+      node.kind === 'herb_patch'
+        ? 0.74
+        : node.kind === 'tree'
+          ? 0.86
+          : node.kind === 'rune_essence_rock'
+            ? 0.88
+            : 0.9;
+    const sideYOffset = node.kind === 'herb_patch' ? 0.02 : 0.02;
+
+    // 1. Primary: flush horizontal left/right flanks so tools/hands visibly contact the node
+    const primaryFlank = pickClosestWalkable([
+      { x: node.x - sideOffset, y: node.y + sideYOffset },
+      { x: node.x + sideOffset, y: node.y + sideYOffset }
+    ]);
+    if (primaryFlank) return primaryFlank;
+
+    // 2. Integer horizontal flanks if fractional offset clips an adjacent fence/prop
+    const intFlank = pickClosestWalkable([
+      { x: node.x - 1, y: node.y },
+      { x: node.x + 1, y: node.y }
+    ]);
+    if (intFlank) return intFlank;
+
+    // 3. Flush south/north spots if both left and right sides are walled off
+    const verticalFlank = pickClosestWalkable(
+      node.kind === 'herb_patch'
+        ? [
+            { x: node.x, y: node.y + 0.72 },
+            { x: node.x, y: node.y - 0.72 },
+            { x: node.x, y: node.y + 1 },
+            { x: node.x, y: node.y - 1 }
+          ]
+        : [
+            { x: node.x, y: node.y + 0.96 },
+            { x: node.x, y: node.y - 0.78 },
+            { x: node.x, y: node.y + 1 },
+            { x: node.x, y: node.y - 1 }
+          ]
+    );
+    if (verticalFlank) return verticalFlank;
+
+    // 4. Close walkable diagonals (dist ~1.10 <= 1.22) before falling back to integer diagonals
+    const tightDiag = pickClosestWalkable([
+      { x: node.x - 0.78, y: node.y + 0.78 },
+      { x: node.x + 0.78, y: node.y + 0.78 },
+      { x: node.x - 0.78, y: node.y - 0.78 },
+      { x: node.x + 0.78, y: node.y - 0.78 }
+    ]);
+    if (tightDiag) return tightDiag;
+
+    return pickClosestWalkable([
+      { x: node.x - 1, y: node.y + 1 },
+      { x: node.x + 1, y: node.y + 1 },
+      { x: node.x - 1, y: node.y - 1 },
+      { x: node.x + 1, y: node.y - 1 }
+    ]);
+  }
+
+  if (node.kind !== 'fishing_spot' && isBoxWalkable(map, node.x, node.y)) {
+    return { x: node.x, y: node.y };
+  }
+
+  const adjacent: Array<{ x: number; y: number }> = [];
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      adjacent.push({ x: node.x + dx, y: node.y + dy });
+    }
+  }
+  return pickClosestWalkable(adjacent);
+}
+
+export function getPortalSignpostPos(map: ZoneMapData, portal: PortalState): PortalSignpostPos {
+  const r = getPortalRect(portal);
+  const edge = portal.edge ?? 'west';
+
+  const candidates: Array<{ x: number; y: number }> = [];
+  if (portal.style === 'door') {
+    candidates.push(
+      { x: r.maxX + 0.48, y: r.minY + 0.58 },
+      { x: r.minX - 0.48, y: r.minY + 0.58 },
+      { x: r.maxX + 0.56, y: r.maxY + 0.25 },
+      { x: r.minX - 0.56, y: r.maxY + 0.25 }
+    );
+  } else if (edge === 'west') {
+    candidates.push(
+      { x: r.maxX + 0.48, y: r.minY - 0.34 },
+      { x: r.maxX + 0.48, y: r.maxY + 0.34 },
+      { x: r.maxX + 0.42, y: r.minY + 0.32 },
+      { x: r.maxX + 0.42, y: r.maxY - 0.32 }
+    );
+  } else if (edge === 'east') {
+    candidates.push(
+      { x: r.minX - 0.48, y: r.minY - 0.34 },
+      { x: r.minX - 0.48, y: r.maxY + 0.34 },
+      { x: r.minX - 0.42, y: r.minY + 0.32 },
+      { x: r.minX - 0.42, y: r.maxY - 0.32 }
+    );
+  } else if (edge === 'north') {
+    candidates.push(
+      { x: r.minX - 0.38, y: r.maxY + 0.48 },
+      { x: r.maxX + 0.38, y: r.maxY + 0.48 },
+      { x: r.maxX - 0.28, y: r.maxY + 0.48 },
+      { x: r.minX + 0.28, y: r.maxY + 0.48 }
+    );
+  } else {
+    candidates.push(
+      { x: r.maxX + 0.38, y: r.minY - 0.62 },
+      { x: r.minX - 0.38, y: r.minY - 0.62 },
+      { x: r.maxX - 0.38, y: r.minY - 0.55 },
+      { x: r.minX + 0.38, y: r.minY - 0.55 }
+    );
+  }
+
+  const isInsideRect = (x: number, y: number): boolean =>
+    x >= r.minX - 0.05 && x <= r.maxX + 0.05 && y >= r.minY - 0.05 && y <= r.maxY + 0.05;
+
+  const isBlockedByEntity = (x: number, y: number): boolean => {
+    for (const npc of map.npcs) {
+      if (Math.hypot(x - (npc.x + 0.5), y - (npc.y + 0.5)) < 0.75) return true;
+    }
+    for (const node of map.resourceNodes ?? []) {
+      if (Math.hypot(x - (node.x + 0.5), y - (node.y + 0.5)) < 0.75) return true;
+    }
+    return false;
+  };
+
+  let best: { x: number; y: number; score: number } | null = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (c.x < 0.45 || c.x > map.width - 0.45 || c.y < 0.45 || c.y > map.height - 0.45) continue;
+    if (isInsideRect(c.x, c.y)) continue;
+    if (!isTileWalkable(map, c.x, c.y)) continue;
+    if (isBlockedByEntity(c.x, c.y)) continue;
+
+    const southClear = isTileWalkable(map, c.x, Math.min(map.height - 0.1, c.y + 0.65)) ? 1 : 0;
+    const score = (candidates.length - i) * 2 + southClear;
+    if (!best || score > best.score) {
+      best = { x: c.x, y: c.y, score };
+    }
+  }
+
+  if (best) {
+    return { x: best.x, y: best.y, direction: edge };
+  }
+
+  const cx = (r.minX + r.maxX) * 0.5;
+  const cy = (r.minY + r.maxY) * 0.5;
+  const fx =
+    edge === 'west'
+      ? Math.min(map.width - 0.5, r.maxX + 0.5)
+      : edge === 'east'
+        ? Math.max(0.5, r.minX - 0.5)
+        : cx;
+  const fy =
+    edge === 'north'
+      ? Math.min(map.height - 0.5, r.maxY + 0.5)
+      : edge === 'south'
+        ? Math.max(0.5, r.minY - 0.5)
+        : cy;
+  return { x: fx, y: fy, direction: edge };
+}
+
+export function moveContinuous(
+  map: ZoneMapData,
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  dtSec: number,
+  speed = PLAYER_SPEED_TILES_PER_SEC
+): { x: number; y: number } {
+  const mag = Math.hypot(vx, vy);
+  if (mag < 0.001 || dtSec <= 0) return { x, y };
+
+  const clampedMag = Math.min(1, mag);
+  const nx = (vx / mag) * clampedMag;
+  const ny = (vy / mag) * clampedMag;
+  const stepDist = speed * dtSec;
+
+  const steps = Math.max(1, Math.ceil(stepDist / 0.22));
+  const subDx = (nx * stepDist) / steps;
+  const subDy = (ny * stepDist) / steps;
+
+  let curX = x;
+  let curY = y;
+
+  for (let i = 0; i < steps; i++) {
+    if (subDx !== 0) {
+      const candX = curX + subDx;
+      if (isBoxWalkable(map, candX, curY)) {
+        curX = candX;
+      } else if (Math.abs(subDy) < 0.001) {
+        const nudge = Math.min(0.16, Math.abs(subDx) * 1.15);
+        if (isBoxWalkable(map, candX, curY + nudge)) {
+          curY += nudge;
+          curX = candX;
+        } else if (isBoxWalkable(map, candX, curY - nudge)) {
+          curY -= nudge;
+          curX = candX;
+        }
+      }
+    }
+
+    if (subDy !== 0) {
+      const candY = curY + subDy;
+      if (isBoxWalkable(map, curX, candY)) {
+        curY = candY;
+      } else if (Math.abs(subDx) < 0.001) {
+        const nudge = Math.min(0.16, Math.abs(subDy) * 1.15);
+        if (isBoxWalkable(map, curX + nudge, candY)) {
+          curX += nudge;
+          curY = candY;
+        } else if (isBoxWalkable(map, curX - nudge, candY)) {
+          curX -= nudge;
+          curY = candY;
+        }
+      }
+    }
+  }
+
+  return { x: curX, y: curY };
+}

@@ -1,0 +1,6993 @@
+import {
+  FISHING_SPOT_TIERS,
+  HERB_PATCH_TIERS,
+  MINING_ORE_TIERS,
+  RUNE_ESSENCE_TIERS,
+  WOODCUTTING_TREE_TIERS
+} from './skilling.js';
+import type {
+  GuildHallUpgradeId,
+  NpcState,
+  ObeliskState,
+  PortalState,
+  ResourceNodeState,
+  TileType,
+  ZoneMapData
+} from './types.js';
+import {
+  isTutorialZoneId,
+  TUTORIAL_GROVE_ZONE_ID,
+  TUTORIAL_HARBOR_ZONE_ID,
+  TUTORIAL_ISLAND_ZONE_ID,
+  TUTORIAL_RUINS_ZONE_ID,
+  TUTORIAL_ZONE_IDS,
+  VALENHOLD_HARBOR_SPAWN
+} from './zoneMetadata.js';
+
+export {
+  distanceToPortal,
+  findBestResourceGatherSpot,
+  getPlayerFootBox,
+  getPortalRect,
+  getPortalSignpostPos,
+  getResourceNodeCollider,
+  getResourceNodeInteractRange,
+  getSolidTileCollider,
+  getZoneSignpostTheme,
+  isBoxWalkable,
+  isCloseGatherNodeKind,
+  isPointInPortal,
+  isTileWalkable,
+  isTutorialZoneId,
+  moveContinuous,
+  PLAYER_SPEED_TILES_PER_SEC,
+  TUTORIAL_GROVE_ZONE_ID,
+  TUTORIAL_HARBOR_ZONE_ID,
+  TUTORIAL_ISLAND_ZONE_ID,
+  TUTORIAL_RUINS_ZONE_ID,
+  TUTORIAL_ZONE_IDS,
+  VALENHOLD_HARBOR_SPAWN,
+  type PortalSignpostPos,
+  type SignpostTheme,
+  type SolidTileRect
+} from './zoneMetadata.js';
+
+export interface MonsterSpawnPoint {
+  templateId: string;
+  x: number;
+  y: number;
+}
+
+export interface ZoneBlueprint {
+  map: ZoneMapData;
+  spawns: MonsterSpawnPoint[];
+}
+
+function resolveTierReqLevel(node: ResourceNodeState): number | null {
+  if (node.kind === 'tree') return WOODCUTTING_TREE_TIERS[node.tierId]?.reqLevel ?? null;
+  if (node.kind === 'fishing_spot') return FISHING_SPOT_TIERS[node.tierId]?.reqLevel ?? null;
+  if (node.kind === 'ore_vein') return MINING_ORE_TIERS[node.tierId]?.reqLevel ?? null;
+  if (node.kind === 'herb_patch') return HERB_PATCH_TIERS[node.tierId]?.reqLevel ?? null;
+  if (node.kind === 'rune_essence_rock') return RUNE_ESSENCE_TIERS[node.tierId]?.reqLevel ?? null;
+  return null;
+}
+
+function syncBlueprintResourceTiers(bp: ZoneBlueprint): ZoneBlueprint {
+  for (const node of bp.map.resourceNodes ?? []) {
+    const canonicalReq = resolveTierReqLevel(node);
+    if (canonicalReq === null) continue;
+    node.reqLevel = canonicalReq;
+    if (/\(Lv\.\d+/.test(node.name)) {
+      node.name = node.name.replace(/\(Lv\.\d+/g, `(Lv.${canonicalReq}`);
+    }
+  }
+  return bp;
+}
+
+function syncBlueprintRecord<T extends Record<string, ZoneBlueprint>>(record: T): T {
+  for (const bp of Object.values(record)) {
+    syncBlueprintResourceTiers(bp);
+  }
+  return record;
+}
+
+function makeTreeNode(
+  id: string,
+  tierId: 'oak_tree' | 'birch_tree' | 'willow_tree' | 'elderwood_tree' | 'ashen_tree',
+  x: number,
+  y: number,
+  customName?: string
+): ResourceNodeState {
+  const tier = WOODCUTTING_TREE_TIERS[tierId] ?? WOODCUTTING_TREE_TIERS.oak_tree;
+  const resolvedName = customName
+    ? customName.replace(/\(Lv\.\d+/g, `(Lv.${tier.reqLevel}`)
+    : `${tier.name} (Lv.${tier.reqLevel})`;
+  return {
+    id,
+    kind: 'tree',
+    tierId: tier.tierId,
+    name: resolvedName,
+    x,
+    y,
+    reqLevel: tier.reqLevel,
+    hp: tier.maxHp,
+    maxHp: tier.maxHp,
+    depletedUntil: 0,
+    respawnMs: tier.respawnMs
+  };
+}
+
+function makeGrid(width: number, height: number, fill: TileType, border: TileType): TileType[][] {
+  const grid: TileType[][] = [];
+  for (let y = 0; y < height; y++) {
+    const row: TileType[] = [];
+    for (let x = 0; x < width; x++) {
+      if (x === 0 || y === 0 || x === width - 1 || y === height - 1) {
+        row.push(border);
+      } else {
+        row.push(fill);
+      }
+    }
+    grid.push(row);
+  }
+  return grid;
+}
+
+function paintRect(grid: TileType[][], x0: number, y0: number, x1: number, y1: number, tile: TileType): void {
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      if (grid[y] && grid[y][x] !== undefined) {
+        grid[y][x] = tile;
+      }
+    }
+  }
+}
+
+function paintOrganicEllipse(
+  grid: TileType[][],
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  tile: TileType
+): void {
+  const minX = Math.max(1, Math.floor(cx - rx - 1));
+  const maxX = Math.min((grid[0]?.length ?? 1) - 2, Math.ceil(cx + rx + 1));
+  const minY = Math.max(1, Math.floor(cy - ry - 1));
+  const maxY = Math.min(grid.length - 2, Math.ceil(cy + ry + 1));
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      const dx = (x - cx) / Math.max(0.5, rx);
+      const dy = (y - cy) / Math.max(0.5, ry);
+      if (dx * dx + dy * dy <= 1.0) {
+        grid[y][x] = tile;
+      }
+    }
+  }
+}
+
+function paintWindingPath(
+  grid: TileType[][],
+  points: ReadonlyArray<readonly [number, number]>,
+  width = 2,
+  tile: TileType = 'path'
+): void {
+  if (points.length < 2) return;
+  const maxY = grid.length - 1;
+  const maxX = (grid[0]?.length ?? 1) - 1;
+  for (let i = 0; i < points.length - 1; i++) {
+    const [x0, y0] = points[i]!;
+    const [x1, y1] = points[i + 1]!;
+    const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 3));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const cx = Math.round(x0 + (x1 - x0) * t);
+      const cy = Math.round(y0 + (y1 - y0) * t);
+      for (let dy = 0; dy < width; dy++) {
+        for (let dx = 0; dx < width; dx++) {
+          const px = cx + dx;
+          const py = cy + dy;
+          if (py >= 0 && py <= maxY && px >= 0 && px <= maxX) {
+            if (grid[py][px] !== 'cliff' && grid[py][px] !== 'wall' && grid[py][px] !== 'water') {
+              grid[py][px] = tile;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+function buildValenhold(): ZoneBlueprint {
+  const w = 44;
+  const h = 32;
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+
+  // Grand stone-paved medieval capital boulevards (no muddy dirt streets inside city walls!)
+  paintRect(tiles, 21, 5, 22, 31, 'stone');
+  paintRect(tiles, 0, 15, 43, 16, 'stone');
+  paintRect(tiles, 4, 0, 5, 15, 'stone');
+  paintRect(tiles, 34, 0, 35, 15, 'stone');
+
+  // Central Cobblestone Fountain Plaza (generous open gathering square!)
+  paintRect(tiles, 18, 12, 25, 19, 'stone');
+  tiles[15][21] = 'fountain';
+  tiles[15][22] = 'fountain';
+
+  // 1. Valenhold Royal Bank Quarter (West Plaza — 5x2 grand marble bank hall + stone plaza)
+  paintRect(tiles, 5, 12, 13, 14, 'stone');
+  paintRect(tiles, 7, 10, 11, 11, 'wall');
+
+  // 2. Orin's Grand Forge Quarter (NW Civic Plaza — 3x2 smithy + stone foundry courtyard + lane south to Royal Road)
+  paintRect(tiles, 11, 6, 17, 9, 'stone');
+  paintRect(tiles, 14, 9, 15, 14, 'stone');
+  paintRect(tiles, 13, 4, 15, 5, 'wall');
+
+  // 3. Valenhold Adventurers' Hall Quarter (North Center — 3x2 grand thatched hall + stone terrace)
+  paintRect(tiles, 19, 5, 24, 8, 'stone');
+  paintRect(tiles, 20, 3, 22, 4, 'wall');
+
+  // 4. Sanctuary Apothecary Quarter (NE Garden — 3x2 apothecary cottage + stone walkways)
+  paintRect(tiles, 27, 6, 33, 9, 'stone');
+  paintRect(tiles, 29, 9, 30, 14, 'stone');
+  paintRect(tiles, 28, 4, 30, 5, 'wall');
+
+  // 5. NE Arcane Spire (Archmage Selene's Magical Tower — 3x2) & Slayer Watchpost (Vex)
+  paintRect(tiles, 36, 5, 40, 6, 'stone');
+  paintRect(tiles, 37, 3, 39, 4, 'wall');
+  paintRect(tiles, 35, 8, 40, 10, 'stone');
+
+  // 6. SW Sparring Yard, Valenhold Pet Sanctuary (3x2), Mira's Royal Boutique (3x2) & Valenhold Harbor Cove
+  paintRect(tiles, 11, 17, 16, 19, 'stone');
+  // Valenhold Pet & Mount Sanctuary (SW Lakeside Courtyard — 3x2 timber lodge + stone lane north to West Avenue)
+  paintRect(tiles, 4, 21, 8, 22, 'stone');
+  paintRect(tiles, 6, 17, 7, 18, 'stone');
+  paintRect(tiles, 5, 19, 7, 20, 'wall');
+  // Mira's Royal Boutique Plaza + stone promenade east to Grand Exchange
+  paintRect(tiles, 12, 23, 20, 25, 'stone');
+  paintRect(tiles, 13, 21, 15, 22, 'wall');
+  // Southwest Harbor Cove opening to the western sea + Fishing Jetty + Starfall Arrival Harbor Dock
+  paintRect(tiles, 0, 24, 9, 31, 'water');
+  tiles[30][10] = 'sand';
+  tiles[31][10] = 'sand';
+  // Northern fishing jetty (Village Pond Lv.1 spot sits in water at x=8, y=25 right off the jetty!)
+  tiles[25][9] = 'bridge';
+  // Valenhold Harbor Dock (wooden pier at x=5..10, y=28..29) + stone quay promenade up to Boutique & Plaza
+  paintRect(tiles, 5, 28, 10, 29, 'bridge');
+  paintRect(tiles, 10, 24, 11, 29, 'stone');
+
+  // 7. South-Central Brick Hearth Courtyard & Grand Exchange Market Square (Clerk Aurelia)
+  paintRect(tiles, 17, 19, 20, 22, 'stone');
+  paintRect(tiles, 22, 24, 26, 28, 'stone');
+
+  // 8. Bram's Provisioner Shop Quarter (SE Market — 3x2) & Valenhold Grand Library (3x2)
+  paintRect(tiles, 26, 21, 31, 24, 'stone');
+  paintRect(tiles, 28, 17, 29, 18, 'stone');
+  paintRect(tiles, 22, 22, 26, 22, 'stone');
+  paintRect(tiles, 27, 19, 29, 20, 'wall');
+  // Valenhold Grand Library (SE Scholar Square — 3x2 library hall + marble courtyard + north stone walk)
+  paintRect(tiles, 27, 28, 31, 29, 'stone');
+  paintRect(tiles, 29, 25, 29, 25, 'stone');
+  paintRect(tiles, 28, 26, 30, 27, 'wall');
+
+  // 9. SE Martial Precinct — Knight's Tiny Fortress (4x2) & Bowman's Archery Tower (3x2)
+  paintRect(tiles, 32, 21, 38, 22, 'stone');
+  paintRect(tiles, 34, 19, 37, 20, 'wall');
+  paintRect(tiles, 32, 17, 33, 22, 'stone');
+  // Ranger's Archery Tower terrace & stone walk connecting from the Fortress Courtyard
+  paintRect(tiles, 35, 27, 41, 29, 'stone');
+  paintRect(tiles, 38, 25, 40, 26, 'wall');
+  paintRect(tiles, 34, 23, 35, 28, 'stone');
+
+  // Ornamental courtyard trees flanking Adventurers' Hall (all other town park trees are choppable!)
+  const parkTrees: Array<[number, number]> = [
+    [25, 2],
+    [26, 2]
+  ];
+  for (const [tx, ty] of parkTrees) {
+    tiles[ty][tx] = 'tree';
+  }
+
+  return {
+    map: {
+      id: 'valenhold',
+      name: 'Valenhold Haven',
+      subtitle: 'Walled Stone Capital • Royal Bank, Forge, Market Square & Class Halls',
+      width: w,
+      height: h,
+      isSafeZone: true,
+      spawnX: 22,
+      spawnY: 17,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_pq',
+          name: 'Lyra the Gatekeeper',
+          role: 'pq_guide',
+          x: 23,
+          y: 6,
+          sprite: 'npc_pq',
+          dialogue:
+            'Gather allies—or brave the trials solo! Enter a Party Quest, Procedural Rift, or step inside the Adventurers’ Hall.'
+        },
+        {
+          id: 'npc_healer',
+          name: 'Sister Elara',
+          role: 'healer',
+          x: 31,
+          y: 7,
+          sprite: 'npc_healer',
+          dialogue: 'Rest by the Sanctuary Fountain or inside our Apothecary. Your wounds and mana are fully restored.'
+        },
+        {
+          id: 'npc_slayer',
+          name: 'Vex the Slayer Master',
+          role: 'slayer_master',
+          x: 38,
+          y: 9,
+          sprite: 'npc_slayer',
+          dialogue:
+            'Hunt the monsters I assign, build your Slayer Streak, and unlock the Black Slayer Helm & Superior Foes!'
+        },
+        {
+          id: 'npc_stylist',
+          name: 'Mira the Royal Stylist',
+          role: 'stylist',
+          x: 16,
+          y: 24,
+          sprite: 'npc_stylist',
+          dialogue:
+            'Care for a fresh haircut, dyed cloak trim, or to showcase your hard-earned Titles across Valenhold? Step into my Boutique!'
+        },
+        {
+          id: 'npc_exchange',
+          name: 'Clerk Aurelia (Grand Exchange)',
+          role: 'exchange_clerk',
+          x: 24,
+          y: 26,
+          sprite: 'npc_exchange',
+          dialogue:
+            'Welcome to the Valenhold Grand Exchange! List gear, scrolls, herbs & elixirs for other adventurers—even while offline!'
+        },
+        {
+          id: 'npc_merchant',
+          name: 'Bram the Quartermaster',
+          role: 'merchant',
+          x: 30,
+          y: 22,
+          sprite: 'npc_merchant',
+          dialogue: 'Potions, Scrolls, Capes, Gloves, and Warding Charms—stock up before heading out!'
+        },
+        {
+          id: 'board_valenhold',
+          name: 'Valenhold Quest Board',
+          role: 'quest_board',
+          x: 24,
+          y: 14,
+          sprite: 'quest_board',
+          dialogue:
+            'Daily Heartland contracts, lair sweeps, supply commissions, and standing Hunt Bounties pinned fresh every dawn.'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'campfire_valenhold',
+          kind: 'campfire',
+          tierId: 'campfire_t2',
+          name: 'Plaza Hearth',
+          x: 19,
+          y: 20,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_valenhold_pond',
+          kind: 'fishing_spot',
+          tierId: 'shallow_fish',
+          name: 'Harbor Pond (Lv.1 • Rod)',
+          x: 8,
+          y: 25,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'cauldron_valenhold',
+          kind: 'cauldron',
+          tierId: 'cauldron',
+          name: 'Alchemy Cauldron',
+          x: 32,
+          y: 9,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'altar_valenhold',
+          kind: 'rune_altar',
+          tierId: 'rune_altar',
+          name: 'Runic Altar',
+          x: 7,
+          y: 5,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'herb_sunleaf_valenhold_1',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Sunleaf Herb Patch (Lv.1)',
+          x: 3,
+          y: 18,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'herb_sunleaf_valenhold_2',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Sunleaf Herb Patch (Lv.1)',
+          x: 32,
+          y: 27,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        makeTreeNode('tree_valenhold_oak_1', 'oak_tree', 2, 6, 'Town Park Oak (Lv.1)'),
+        makeTreeNode('tree_valenhold_oak_2', 'oak_tree', 2, 11, 'Town Park Oak (Lv.1)'),
+        makeTreeNode('tree_valenhold_oak_3', 'oak_tree', 10, 2, 'North Terrace Oak (Lv.1)'),
+        makeTreeNode('tree_valenhold_oak_4', 'oak_tree', 17, 2, 'North Terrace Oak (Lv.1)'),
+        makeTreeNode('tree_valenhold_oak_5', 'oak_tree', 41, 2, 'East Garden Oak (Lv.1)'),
+        makeTreeNode('tree_valenhold_oak_6', 'oak_tree', 41, 12, 'East Road Oak (Lv.1)'),
+        makeTreeNode('tree_valenhold_oak_7', 'oak_tree', 13, 29, 'Harbor Park Oak (Lv.1)'),
+        makeTreeNode('tree_valenhold_oak_8', 'oak_tree', 42, 23, 'Barracks Oak (Lv.1)')
+      ],
+      portals: [
+        // 5 Overworld Road Transitions
+        {
+          id: 'portal_to_mirrorlake',
+          x: 1,
+          y: 15,
+          label: 'Mirrorlake Shores (Fishing & Cooking)',
+          targetZoneId: 'mirrorlake',
+          targetX: 29,
+          targetY: 10,
+          rect: { minX: 0, maxX: 0.9, minY: 14.9, maxY: 17.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_to_ironpeak',
+          x: 4,
+          y: 1,
+          label: 'Ironpeak Quarry (Mining & Smithing)',
+          targetZoneId: 'ironpeak',
+          targetX: 12,
+          targetY: 15,
+          rect: { minX: 3.9, maxX: 6.1, minY: 0, maxY: 0.9 },
+          edge: 'north',
+          style: 'path'
+        },
+        {
+          id: 'portal_to_whisperwood',
+          x: 34,
+          y: 1,
+          label: 'Whisperwood Grove (Woodcutting)',
+          targetZoneId: 'whisperwood',
+          targetX: 26,
+          targetY: 29,
+          rect: { minX: 33.9, maxX: 36.1, minY: 0, maxY: 0.9 },
+          edge: 'north',
+          style: 'path'
+        },
+        {
+          id: 'portal_to_meadows',
+          x: 42,
+          y: 15,
+          label: 'Whispering Meadows (Lv. 1–8)',
+          targetZoneId: 'meadows',
+          targetX: 3,
+          targetY: 22,
+          rect: { minX: 43.1, maxX: 44, minY: 14.9, maxY: 17.1 },
+          edge: 'east',
+          style: 'path'
+        },
+        {
+          id: 'portal_to_ruins',
+          x: 21,
+          y: 30,
+          label: 'Ashen Ruins (Lv. 41–50)',
+          targetZoneId: 'ruins',
+          targetX: 11,
+          targetY: 2,
+          rect: { minX: 20.9, maxX: 23.1, minY: 31.1, maxY: 32 },
+          edge: 'south',
+          style: 'path'
+        },
+        // 11 Enterable Building Doorways (Bank, Forge, Pet Sanctuary, Grand Library, Civic Houses & 3 Class Master Halls!)
+        {
+          id: 'portal_enter_valenhold_bank',
+          x: 9,
+          y: 12,
+          label: 'Valenhold Royal Bank',
+          targetZoneId: 'valenhold_bank',
+          targetX: 7.5,
+          targetY: 9,
+          rect: { minX: 9.0, maxX: 10.0, minY: 11.95, maxY: 12.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_enter_valenhold_forge',
+          x: 14,
+          y: 6,
+          label: "Orin's Grand Smithy & Foundry",
+          targetZoneId: 'valenhold_forge',
+          targetX: 9.5,
+          targetY: 11,
+          rect: { minX: 14.0, maxX: 15.0, minY: 5.95, maxY: 6.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_enter_valenhold_hall',
+          x: 21,
+          y: 5,
+          label: "Adventurers' Hall & Tavern Kitchen",
+          targetZoneId: 'valenhold_hall',
+          targetX: 7.5,
+          targetY: 9,
+          rect: { minX: 21.0, maxX: 22.0, minY: 4.95, maxY: 5.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_enter_valenhold_sanctuary',
+          x: 29,
+          y: 6,
+          label: 'Sanctuary Apothecary',
+          targetZoneId: 'valenhold_sanctuary',
+          targetX: 6.5,
+          targetY: 8,
+          rect: { minX: 29.0, maxX: 30.0, minY: 5.95, maxY: 6.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_enter_valenhold_wizard_tower',
+          x: 38,
+          y: 5,
+          label: "Archmage's Arcane Tower",
+          targetZoneId: 'valenhold_wizard_tower',
+          targetX: 6.5,
+          targetY: 9,
+          rect: { minX: 38.0, maxX: 39.0, minY: 4.95, maxY: 5.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_enter_valenhold_pet_sanctuary',
+          x: 6,
+          y: 21,
+          label: 'Valenhold Pet Sanctuary',
+          targetZoneId: 'valenhold_pet_sanctuary',
+          targetX: 7.5,
+          targetY: 9,
+          rect: { minX: 6.0, maxX: 7.0, minY: 20.95, maxY: 21.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_enter_valenhold_shop',
+          x: 28,
+          y: 21,
+          label: "Bram's Provisioner Store",
+          targetZoneId: 'valenhold_shop',
+          targetX: 6.5,
+          targetY: 8,
+          rect: { minX: 28.0, maxX: 29.0, minY: 20.95, maxY: 21.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_enter_valenhold_library',
+          x: 29,
+          y: 28,
+          label: 'Valenhold Grand Library',
+          targetZoneId: 'valenhold_library',
+          targetX: 7.5,
+          targetY: 9,
+          rect: { minX: 29.0, maxX: 30.0, minY: 27.95, maxY: 28.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_enter_valenhold_salon',
+          x: 14,
+          y: 23,
+          label: "Mira's Royal Boutique",
+          targetZoneId: 'valenhold_salon',
+          targetX: 6.5,
+          targetY: 8,
+          rect: { minX: 14.0, maxX: 15.0, minY: 22.95, maxY: 23.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_enter_valenhold_knight_fortress',
+          x: 35,
+          y: 21,
+          label: "Knight's Fortress",
+          targetZoneId: 'valenhold_knight_fortress',
+          targetX: 7.5,
+          targetY: 9,
+          rect: { minX: 35.3, maxX: 36.7, minY: 20.95, maxY: 21.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_enter_valenhold_archery_tower',
+          x: 39,
+          y: 27,
+          label: "Ranger's Archery Tower",
+          targetZoneId: 'valenhold_archery_tower',
+          targetX: 6.5,
+          targetY: 9,
+          rect: { minX: 39.0, maxX: 40.0, minY: 26.95, maxY: 27.55 },
+          edge: 'north',
+          style: 'door'
+        }
+      ]
+    },
+    spawns: [
+      { templateId: 'training_dummy', x: 12, y: 17 },
+      { templateId: 'training_dummy', x: 12, y: 19 }
+    ]
+  };
+}
+
+function buildMeadows(): ZoneBlueprint {
+  const w = 68;
+  const h = 46;
+  // Natural mossy valley cliffs & sparkling southern creek
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+  paintRect(tiles, 1, 45, 53, 45, 'water');
+  paintRect(tiles, 58, 45, 66, 45, 'water');
+
+  // ── 1. Carved Hidden Copper Quarry Cove (NW Cliff Amphitheater) & NE Acorn Ridge Bluff ──
+  // NW Cliff Amphitheater framing a recessed stone quarry floor (x=3..9, y=2..5)
+  paintRect(tiles, 1, 1, 11, 1, 'cliff');
+  paintRect(tiles, 1, 2, 2, 5, 'cliff');
+  paintRect(tiles, 10, 2, 11, 3, 'cliff');
+  paintRect(tiles, 3, 2, 9, 5, 'stone');
+  paintRect(tiles, 5, 6, 8, 7, 'path');
+
+  // NE Acorn Ridge Rocky Highland Bluff overlooking the birch & boar woods
+  paintRect(tiles, 61, 1, 66, 2, 'cliff');
+  paintRect(tiles, 64, 3, 66, 4, 'cliff');
+  paintRect(tiles, 59, 3, 63, 5, 'stone');
+
+  // Scenic corner shoreline bends
+  paintRect(tiles, 1, 43, 3, 44, 'water');
+  paintRect(tiles, 63, 44, 66, 44, 'water');
+
+  // ── 2. Organic Winding King's Road & Branching Adventure Trails (no 90° box grids!) ──
+  paintWindingPath(tiles, [
+    [1, 22],
+    [10, 21],
+    [18, 22],
+    [26, 22],
+    [34, 22],
+    [43, 22],
+    [51, 24],
+    [59, 21],
+    [66, 22]
+  ], 2, 'path');
+
+  // Winding NW Quarry & Northern Waterfall Loop
+  paintWindingPath(tiles, [
+    [15, 21],
+    [15, 14],
+    [9, 8],
+    [7, 6]
+  ], 2, 'path');
+  paintWindingPath(tiles, [
+    [15, 11],
+    [23, 10],
+    [32, 10],
+    [37, 10],
+    [45, 11],
+    [54, 9],
+    [56, 15],
+    [55, 22]
+  ], 2, 'path');
+
+  // Winding Southern Slime Lagoon & Tuskroot Orchard Loop
+  paintWindingPath(tiles, [
+    [18, 23],
+    [20, 29],
+    [20, 34],
+    [28, 36],
+    [37, 35],
+    [46, 36],
+    [54, 35],
+    [55, 28],
+    [55, 23]
+  ], 2, 'path');
+
+  // ── 3. Central Landmark: Rounded Old Mill Cobblestone Plaza & Ancient Watchtower Ruins ──
+  paintOrganicEllipse(tiles, 31.5, 22.5, 4.2, 3.0, 'stone');
+  // Weathered Watchtower Stone Ruins just north of the crossroads (open walkable interior)
+  paintRect(tiles, 29, 14, 34, 18, 'stone');
+  tiles[14][29] = 'wall';
+  tiles[14][30] = 'wall';
+  tiles[14][33] = 'wall';
+  tiles[14][34] = 'wall';
+  tiles[15][29] = 'wall';
+  tiles[15][34] = 'wall';
+  tiles[17][29] = 'wall';
+  tiles[17][34] = 'wall';
+  // Flagstone walk ascending from crossroads through the ancient ruin archway
+  paintRect(tiles, 31, 18, 32, 20, 'stone');
+
+  // ── 4. Organic Southwest Slime Lagoon, Sandy Cove & Angler's Jetty (Lv.1–2) ──
+  paintOrganicEllipse(tiles, 13.5, 34.5, 5.1, 4.3, 'sand');
+  paintOrganicEllipse(tiles, 13.5, 34.5, 4.1, 3.5, 'water');
+  // Keep Slime Crack lair entry at (12, 29) & north Sunleaf bank crisp on grassy turf
+  paintRect(tiles, 8, 28, 16, 30, 'grass');
+  // Wooden angler's jetty jutting into Slime Lagoon from the east shore
+  tiles[34][17] = 'bridge';
+  tiles[34][18] = 'bridge';
+  paintRect(tiles, 19, 34, 21, 35, 'path');
+
+  // ── 5. Northern Waterfall Cliff & Meandering Sunlit Brook (Natural Divide: Slimes W vs Boars E) ──
+  // Northern rocky cliff shelf immediately north of the plunge pool -> triggers live animated waterfall!
+  tiles[1][37] = 'cliff';
+  tiles[1][38] = 'cliff';
+  // Upper plunge pool & winding upper reach
+  paintRect(tiles, 37, 2, 38, 12, 'water');
+  paintRect(tiles, 38, 12, 39, 14, 'water');
+  // Mid bend curving gracefully east around Old Mill Crossroads
+  paintRect(tiles, 38, 14, 40, 15, 'water');
+  paintRect(tiles, 39, 15, 40, 29, 'water');
+  // Lower bend flowing into the southern meadow creek
+  paintRect(tiles, 38, 29, 40, 30, 'water');
+  paintRect(tiles, 38, 30, 39, 45, 'water');
+
+  // Three handcrafted wooden bridges crossing Sunlit Brook
+  paintRect(tiles, 37, 10, 38, 11, 'bridge'); // North Waterfall Footbridge (Clover Glade <-> Acorn Ridge)
+  paintRect(tiles, 39, 22, 40, 23, 'bridge'); // King's Road Main Bridge
+  paintRect(tiles, 38, 35, 39, 36, 'bridge'); // South Fisherman's Crossing (Slime Pond <-> Tuskroot Orchard)
+
+  // Mossy old orchard boundary wall ruins in Southeast Tuskroot Orchard (Moonpetal shade sanctuary)
+  tiles[31][56] = 'wall';
+  tiles[31][57] = 'wall';
+  tiles[32][57] = 'wall';
+  paintRect(tiles, 55, 38, 59, 41, 'stone');
+
+  // ── 6. Open West (Valenhold), East (Briarwood), North (Sunbrook Crossing) & Southeast (Blightwood Glade) Road Mouths ──
+  tiles[22][0] = 'path';
+  tiles[23][0] = 'path';
+  tiles[22][67] = 'path';
+  tiles[23][67] = 'path';
+  // North Crossing Trail ascending from Clover/Watchtower loop toward Sunbrook Crossing
+  paintWindingPath(tiles, [
+    [31, 10],
+    [30, 5],
+    [31, 0]
+  ], 2, 'path');
+  tiles[0][31] = 'path';
+  tiles[0][32] = 'path';
+  // Southeast Orchard Trail descending from Tuskroot Orchard toward Blightwood Glade
+  paintRect(tiles, 55, 36, 56, 45, 'path');
+
+  return {
+    map: {
+      id: 'meadows',
+      name: 'Whispering Meadows',
+      subtitle: 'Era 1 Heartland Valley • Lv. 1–8 Slime Lagoon, Hidden Copper Quarry, Waterfall Brook & Boar Thickets',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 3,
+      spawnY: 22,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_miller_tobias',
+          name: 'Miller Tobias',
+          role: 'explorer',
+          x: 33,
+          y: 21,
+          sprite: 'npc_merchant',
+          dialogue:
+            'Thank the stars, an adventurer! Gnawers overran the Old Mill Cellar right behind me, and something glittering crawled out of the Slime Crack by the pond!'
+        },
+        {
+          id: 'board_meadows',
+          name: 'Meadows Hunter Post',
+          role: 'quest_board',
+          x: 31,
+          y: 21,
+          sprite: 'quest_board',
+          dialogue:
+            'Whispering Meadows hunting contracts, Slime Crack & Mill Cellar sweeps, boar tusk bounties, and lakeside foraging notices.'
+        }
+      ],
+      resourceNodes: [
+        // ── Ecological Foraging: Sunleaf strictly down by waterbanks & waterfall spray; Moonpetal in shaded ruins! ──
+        {
+          id: 'herb_sunleaf_meadow_1',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Lagoon Bank Sunleaf (Lv.1)',
+          x: 9,
+          y: 30,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'herb_sunleaf_meadow_2',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Waterfall Mist Sunleaf (Lv.1)',
+          x: 35,
+          y: 4,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'herb_sunleaf_meadow_3',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Brook Bend Sunleaf (Lv.1)',
+          x: 36,
+          y: 33,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'herb_moonpetal_meadow_1',
+          kind: 'herb_patch',
+          tierId: 'moonpetal_patch',
+          name: 'Ruins Shade Moonpetal (Lv.12)',
+          x: 28,
+          y: 15,
+          reqLevel: 12,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'herb_moonpetal_meadow_2',
+          kind: 'herb_patch',
+          tierId: 'moonpetal_patch',
+          name: 'Orchard Ruin Moonpetal (Lv.12)',
+          x: 58,
+          y: 39,
+          reqLevel: 12,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        // ── Hidden Quarry & Ridge Mining: Copper Veins tucked inside carved cliff rockfaces! ──
+        {
+          id: 'ore_meadow_copper_1',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Hidden Quarry Copper Seam (Lv.1)',
+          x: 4,
+          y: 2,
+          reqLevel: 1,
+          hp: 3,
+          maxHp: 3,
+          depletedUntil: 0,
+          respawnMs: 16_000
+        },
+        {
+          id: 'ore_meadow_copper_2',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Hidden Quarry Copper Seam (Lv.1)',
+          x: 8,
+          y: 2,
+          reqLevel: 1,
+          hp: 3,
+          maxHp: 3,
+          depletedUntil: 0,
+          respawnMs: 16_000
+        },
+        {
+          id: 'ore_meadow_copper_3',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Quarry Wall Copper Vein (Lv.1)',
+          x: 3,
+          y: 4,
+          reqLevel: 1,
+          hp: 3,
+          maxHp: 3,
+          depletedUntil: 0,
+          respawnMs: 16_000
+        },
+        {
+          id: 'ore_meadow_copper_4',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Acorn Bluff Copper Vein (Lv.1)',
+          x: 62,
+          y: 4,
+          reqLevel: 1,
+          hp: 3,
+          maxHp: 3,
+          depletedUntil: 0,
+          respawnMs: 16_000
+        },
+        // ── Quiet Fishing Coves ──
+        {
+          id: 'fish_meadow_pond_1',
+          kind: 'fishing_spot',
+          tierId: 'net_fish',
+          name: 'Slime Lagoon Shoal (Lv.1 • Net)',
+          x: 16,
+          y: 34,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_meadow_brook_1',
+          kind: 'fishing_spot',
+          tierId: 'shallow_fish',
+          name: 'Sunlit Brook Pool (Lv.1 • Rod)',
+          x: 40,
+          y: 27,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        // ── Ecological Woodland Groves: Oaks in sunlit stands & Tuskroot Boar Thicket, Birches on NE Highland Ridge, Willows strictly on Waterbanks! ──
+        // West Clover Glade Oak Stand
+        makeTreeNode('tree_meadow_oak_1', 'oak_tree', 5, 11, 'Clover Grove Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_2', 'oak_tree', 7, 15, 'Clover Grove Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_3', 'oak_tree', 12, 14, 'Clover Trail Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_4', 'oak_tree', 22, 6, 'Northfield Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_5', 'oak_tree', 26, 6, 'Northfield Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_6', 'oak_tree', 5, 26, 'Lagoon Edge Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_7', 'oak_tree', 25, 29, 'South Clearing Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_8', 'oak_tree', 29, 40, 'South Meadow Oak (Lv.1)'),
+        // East Tuskroot Acorn Thicket (dense shaded oak grove where Wild Boars forage!)
+        makeTreeNode('tree_meadow_oak_9', 'oak_tree', 43, 6, 'Acorn Ridge Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_10', 'oak_tree', 48, 17, 'Acorn Thicket Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_11', 'oak_tree', 44, 28, 'Tuskroot Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_12', 'oak_tree', 50, 32, 'Tuskroot Oak (Lv.1)'),
+        makeTreeNode('tree_meadow_oak_13', 'oak_tree', 61, 41, 'Orchard Fringe Oak (Lv.1)'),
+        // NE Highland Silver Birch Ridge (clustered along the elevated rocky northeastern hills!)
+        makeTreeNode('tree_meadow_birch_1', 'birch_tree', 55, 5, 'Highland Silver Birch (Lv.12)'),
+        makeTreeNode('tree_meadow_birch_2', 'birch_tree', 58, 6, 'Acorn Bluff Birch (Lv.12)'),
+        makeTreeNode('tree_meadow_birch_3', 'birch_tree', 63, 14, 'East Ridge Birch (Lv.12)'),
+        makeTreeNode('tree_meadow_birch_4', 'birch_tree', 62, 26, 'East Slope Birch (Lv.12)'),
+        // Shoreline Weeping Willows (exclusively draping over Slime Lagoon & Sunlit Brook waterbanks!)
+        makeTreeNode('tree_meadow_willow_1', 'willow_tree', 8, 38, 'Lagoon Bank Willow (Lv.25)'),
+        makeTreeNode('tree_meadow_willow_2', 'willow_tree', 35, 31, 'Brookside Willow (Lv.25)'),
+        makeTreeNode('tree_meadow_willow_brook', 'willow_tree', 36, 18, 'Sunlit Brook Willow (Lv.25)'),
+        makeTreeNode('tree_meadow_willow_4', 'willow_tree', 41, 13, 'Waterfall Reach Willow (Lv.25)'),
+        {
+          id: 'campfire_meadow_crossroads',
+          kind: 'campfire',
+          tierId: 'campfire',
+          name: 'Wayfarer Campfire',
+          x: 29,
+          y: 20,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_meadows_town',
+          x: 1,
+          y: 22,
+          label: 'Valenhold Haven (Town)',
+          targetZoneId: 'valenhold',
+          targetX: 41,
+          targetY: 15,
+          rect: { minX: 0, maxX: 0.9, minY: 21.9, maxY: 24.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_meadows_briarwood',
+          x: 66,
+          y: 22,
+          label: 'Briarwood Thicket (Lv. 9–16)',
+          targetZoneId: 'briarwood_thicket',
+          targetX: 2,
+          targetY: 20,
+          rect: { minX: 67.1, maxX: 68, minY: 21.9, maxY: 24.1 },
+          edge: 'east',
+          style: 'path'
+        },
+        {
+          id: 'portal_meadows_sunbrook',
+          x: 31,
+          y: 1,
+          label: 'Sunbrook Crossing (Lv. 4–10)',
+          targetZoneId: 'sunbrook_crossing',
+          targetX: 26,
+          targetY: 31,
+          rect: { minX: 30.9, maxX: 33.1, minY: 0, maxY: 0.9 },
+          edge: 'north',
+          style: 'path'
+        },
+        {
+          id: 'portal_meadows_blightwood',
+          x: 55,
+          y: 44,
+          label: 'Blightwood Glade (Lv. 13–18)',
+          targetZoneId: 'blightwood_glade',
+          targetX: 18,
+          targetY: 2,
+          rect: { minX: 54.9, maxX: 57.1, minY: 45.1, maxY: 46 },
+          edge: 'south',
+          style: 'path'
+        },
+        // Enterable Micro-Lair Portals
+        {
+          id: 'portal_enter_lair_slime_crack',
+          x: 12,
+          y: 29,
+          label: 'Slime Crack (Lv. 2–5 Lair)',
+          targetZoneId: 'lair_slime_crack',
+          targetX: 10,
+          targetY: 12,
+          rect: { minX: 11.6, maxX: 13.4, minY: 28.6, maxY: 29.8 },
+          style: 'lair'
+        },
+        {
+          id: 'portal_enter_lair_mill_cellar',
+          x: 31,
+          y: 15,
+          label: 'Old Mill Cellar (Lv. 3–5 Lair)',
+          targetZoneId: 'lair_mill_cellar',
+          targetX: 9,
+          targetY: 11,
+          rect: { minX: 30.5, maxX: 32.5, minY: 14.5, maxY: 15.7 },
+          style: 'lair'
+        }
+      ]
+    },
+    spawns: [
+      // Pocket 1 — Slime Pond & Brook Shallows (SW, Lv.1–2 • 5 Emerald Slimes)
+      { templateId: 'emerald_slime', x: 8, y: 34 },
+      { templateId: 'emerald_slime', x: 11, y: 40 },
+      { templateId: 'emerald_slime', x: 15, y: 28 },
+      { templateId: 'emerald_slime', x: 21, y: 31 },
+      { templateId: 'emerald_slime', x: 24, y: 38 },
+
+      // Pocket 2 — Clover Meadow & Sunlit Glade (NW, Lv.1–3 • 5 Emerald Slimes)
+      { templateId: 'emerald_slime', x: 8, y: 12 },
+      { templateId: 'emerald_slime', x: 13, y: 7 },
+      { templateId: 'emerald_slime', x: 12, y: 17 },
+      { templateId: 'emerald_slime', x: 19, y: 13 },
+      { templateId: 'emerald_slime', x: 24, y: 9 },
+
+      // Pocket 3 — Acorn Ridge (NE across Sunlit Brook, Lv.5–7 • 5 Wild Boars)
+      { templateId: 'wild_boar', x: 46, y: 8 },
+      { templateId: 'wild_boar', x: 52, y: 7 },
+      { templateId: 'wild_boar', x: 47, y: 15 },
+      { templateId: 'wild_boar', x: 59, y: 13 },
+      { templateId: 'wild_boar', x: 61, y: 8 },
+
+      // Pocket 4 — Tuskroot Orchard & Muddy Wallows (SE across Sunlit Brook, Lv.5–8 • 5 Wild Boars)
+      { templateId: 'wild_boar', x: 46, y: 31 },
+      { templateId: 'wild_boar', x: 53, y: 29 },
+      { templateId: 'wild_boar', x: 50, y: 38 },
+      { templateId: 'wild_boar', x: 59, y: 33 },
+      { templateId: 'wild_boar', x: 61, y: 38 }
+    ]
+  };
+}
+
+function buildRuins(): ZoneBlueprint {
+  const w = 26;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'floor_crypt', 'wall');
+
+  // Ruined corridors & lava cracks
+  paintRect(tiles, 10, 1, 13, 18, 'stone');
+  paintRect(tiles, 1, 8, 24, 10, 'stone');
+
+  // Interior pillars
+  tiles[5][6] = 'wall';
+  tiles[5][19] = 'wall';
+  tiles[14][6] = 'wall';
+  tiles[14][19] = 'wall';
+
+  // Decorative scorched lava cracks (walkable hazard look)
+  tiles[4][15] = 'lava_crack';
+  tiles[15][15] = 'lava_crack';
+  tiles[12][21] = 'lava_crack';
+
+  // Open North (Valenhold), East (Sunken Catacombs), and South (Ashen Citadel) gates
+  tiles[0][11] = 'stone';
+  tiles[0][12] = 'stone';
+  tiles[8][25] = 'stone';
+  tiles[9][25] = 'stone';
+  tiles[10][25] = 'stone';
+  tiles[19][11] = 'stone';
+  tiles[19][12] = 'stone';
+
+  return {
+    map: {
+      id: 'ruins',
+      name: 'Ashen Ruins',
+      subtitle: 'Era 3 Warfront Battlegrounds • Lv. 41–50 Orc Marauders & Ember Imps',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 11,
+      spawnY: 2,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_kaelen',
+          name: 'Vanguard Marshal Kaelen',
+          role: 'explorer',
+          x: 9,
+          y: 3,
+          sprite: 'npc_instructor_knight',
+          dialogue:
+            'Hold the line, adventurer! The Ashen Ruins are only the outer courtyard—beyond the southern breach lies Ashen Citadel and the Emberforged Titan.'
+        },
+        {
+          id: 'board_ruins',
+          name: 'Shattered Citadel Warboard',
+          role: 'quest_board',
+          x: 13,
+          y: 3,
+          sprite: 'quest_board',
+          dialogue:
+            'Era 3 Warfront orders, Citadel siege bounties, and Mithril/Emberroot supply requisitions.'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'herb_emberroot_ruins_1',
+          kind: 'herb_patch',
+          tierId: 'emberroot_patch',
+          name: 'Emberroot Cluster (Lv.5)',
+          x: 4,
+          y: 15,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        {
+          id: 'essence_ruins_1',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Rune Essence Monolith (Lv.1)',
+          x: 22,
+          y: 16,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'ore_mithril_ruins_1',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Mithril Vein (Lv.5)',
+          x: 19,
+          y: 15,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_ruins_town',
+          x: 11,
+          y: 1,
+          label: 'Valenhold Haven (Town)',
+          targetZoneId: 'valenhold',
+          targetX: 21,
+          targetY: 29,
+          rect: { minX: 10.9, maxX: 13.1, minY: 0, maxY: 0.9 },
+          edge: 'north',
+          style: 'path'
+        },
+        {
+          id: 'portal_ruins_catacombs',
+          x: 24,
+          y: 9,
+          label: 'Sunken Catacombs (Lv. 31–40)',
+          targetZoneId: 'sunken_catacombs',
+          targetX: 2,
+          targetY: 9,
+          rect: { minX: 25.1, maxX: 26, minY: 7.9, maxY: 11.1 },
+          edge: 'east',
+          style: 'path'
+        },
+        {
+          id: 'portal_ruins_citadel',
+          x: 11,
+          y: 18,
+          label: 'Ashen Citadel (Lv. 51–60)',
+          targetZoneId: 'ashen_citadel',
+          targetX: 13,
+          targetY: 2,
+          rect: { minX: 10.9, maxX: 13.1, minY: 19.1, maxY: 20 },
+          edge: 'south',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      // Focused 2-type roster (5 melee vs 2 ranged)
+      { templateId: 'orc_marauder', x: 7, y: 6 },
+      { templateId: 'orc_marauder', x: 16, y: 6 },
+      { templateId: 'orc_marauder', x: 7, y: 13 },
+      { templateId: 'orc_marauder', x: 16, y: 13 },
+      { templateId: 'orc_marauder', x: 20, y: 12 },
+      { templateId: 'ember_imp', x: 19, y: 6 },
+      { templateId: 'ember_imp', x: 14, y: 16 }
+    ]
+  };
+}
+
+function buildPqDungeon(id: string, name: string, floor: TileType): ZoneBlueprint {
+  const w = 22;
+  const h = 16;
+  const tiles = makeGrid(w, h, floor, 'wall');
+
+  // Grand central runway
+  paintRect(tiles, 9, 2, 12, 13, 'stone');
+  paintRect(tiles, 3, 6, 18, 10, floor);
+
+  // Pillars framing the boss chamber
+  tiles[4][7] = 'wall';
+  tiles[4][14] = 'wall';
+  tiles[11][7] = 'wall';
+  tiles[11][14] = 'wall';
+
+  return {
+    map: {
+      id,
+      name,
+      subtitle: 'Instanced Party Quest',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      isInstance: true,
+      spawnX: 11,
+      spawnY: 13,
+      tiles,
+      npcs: [],
+      portals: [
+        {
+          id: 'portal_pq_exit',
+          x: 11,
+          y: 14,
+          label: 'Return to Valenhold',
+          targetZoneId: 'valenhold',
+          targetX: 21,
+          targetY: 7,
+          rect: { minX: 9.9, maxX: 12.1, minY: 14.1, maxY: 15.0 },
+          edge: 'south',
+          style: 'path'
+        }
+      ],
+      obelisks: [
+        { id: 'obelisk_west', x: 4, y: 7, activated: false, label: 'West Obelisk' },
+        { id: 'obelisk_north', x: 11, y: 3, activated: false, label: 'Crown Obelisk' },
+        { id: 'obelisk_east', x: 17, y: 7, activated: false, label: 'East Obelisk' }
+      ]
+    },
+    spawns: []
+  };
+}
+
+function buildMirrorlake(): ZoneBlueprint {
+  const w = 32;
+  const h = 22;
+  // Compact, super-lush alpine cove: mossy cliffs North/East + crystal lake opening West/South
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+  paintRect(tiles, 0, 1, 0, 21, 'water');
+  paintRect(tiles, 0, 21, 25, 21, 'water');
+
+  // Intimate crescent alpine lake with sandy cove beach & grassy fishing points
+  paintRect(tiles, 3, 4, 21, 17, 'water');
+  paintRect(tiles, 3, 4, 5, 5, 'grass');
+  paintRect(tiles, 19, 4, 21, 5, 'grass');
+  paintRect(tiles, 3, 16, 6, 17, 'sand');
+  paintRect(tiles, 7, 17, 12, 18, 'sand');
+  paintRect(tiles, 19, 16, 21, 17, 'grass');
+  paintRect(tiles, 11, 4, 14, 5, 'grass');
+
+  // Scenic dirt trails encircling the cove from Valenhold West Gate (x=31, y=10..11)
+  paintRect(tiles, 22, 10, 31, 11, 'path');
+  paintRect(tiles, 22, 2, 23, 19, 'path');
+  paintRect(tiles, 6, 2, 23, 3, 'path');
+  paintRect(tiles, 5, 18, 23, 19, 'path');
+  paintRect(tiles, 1, 6, 2, 16, 'path');
+  paintRect(tiles, 2, 5, 7, 6, 'path');
+
+  // Cozy terracotta-brick culinary terrace south of the East Pier
+  paintRect(tiles, 25, 13, 29, 16, 'stone');
+
+  // Barnaby's Boathouse (solid 3x2 lakeside cabin tucked right behind Old Barnaby) + porch
+  paintRect(tiles, 24, 5, 26, 6, 'wall');
+  paintRect(tiles, 23, 7, 27, 8, 'path');
+
+  // Four handcrafted timber fishing piers extending cleanly into Mirrorlake
+  paintRect(tiles, 19, 10, 22, 11, 'bridge'); // East Main Pier (Rod Pool & Net Shoal)
+  paintRect(tiles, 12, 5, 13, 7, 'bridge'); // North Cove Pier (Fly Eddy & Harpoon Deep)
+  paintRect(tiles, 8, 15, 9, 17, 'bridge'); // South Lilypad & Starlight Pier
+  paintRect(tiles, 3, 10, 5, 11, 'bridge'); // West Marsh Pier (Spear Dropoff)
+
+  // Open East portal gap returning to Valenhold Haven
+  tiles[10][31] = 'path';
+  tiles[11][31] = 'path';
+
+  return {
+    map: {
+      id: 'mirrorlake',
+      name: 'Mirrorlake Shores',
+      subtitle: "Peaceful Cove • Barnaby's Boathouse, 4 Fishing Piers & Lakeside Hearth",
+      width: w,
+      height: h,
+      isSafeZone: true,
+      spawnX: 29,
+      spawnY: 10,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_angler',
+          name: 'Old Barnaby the Angler',
+          role: 'skilling_vendor',
+          x: 24,
+          y: 9,
+          sprite: 'npc_angler',
+          dialogue:
+            'Tight lines, traveler! Grab a stronger Fishing Pole or Net, cast off all four piers around the bay, and cook your catch at the lakeside hearth.'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'fish_mirror_shallow_1',
+          kind: 'fishing_spot',
+          tierId: 'shallow_fish',
+          name: 'Rod Pool (Lv.1 • Rod)',
+          x: 20,
+          y: 9,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_mirror_shallow_2',
+          kind: 'fishing_spot',
+          tierId: 'net_fish',
+          name: 'Net Shoal (Lv.1 • Net)',
+          x: 20,
+          y: 12,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_mirror_cove_1',
+          kind: 'fishing_spot',
+          tierId: 'fly_fish',
+          name: 'Fly Eddy (Lv.10 • Fly)',
+          x: 14,
+          y: 7,
+          reqLevel: 10,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_mirror_cove_2',
+          kind: 'fishing_spot',
+          tierId: 'cove_fish',
+          name: 'Lilypad Cove (Lv.15 • Rod)',
+          x: 7,
+          y: 16,
+          reqLevel: 15,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_mirror_deep_1',
+          kind: 'fishing_spot',
+          tierId: 'spear_fish',
+          name: 'Spear Dropoff (Lv.28 • Spear)',
+          x: 6,
+          y: 10,
+          reqLevel: 28,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_mirror_deep_2',
+          kind: 'fishing_spot',
+          tierId: 'deep_fish',
+          name: 'Harpoon Deep (Lv.45 • Harpoon)',
+          x: 12,
+          y: 8,
+          reqLevel: 45,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_mirror_marsh_1',
+          kind: 'fishing_spot',
+          tierId: 'net_fish',
+          name: 'West Reed Shoal (Lv.1 • Net)',
+          x: 5,
+          y: 12,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'campfire_mirrorlake',
+          kind: 'campfire',
+          tierId: 'campfire_t2',
+          name: 'Lakeside Hearth',
+          x: 27,
+          y: 14,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'herb_moonpetal_lake_1',
+          kind: 'herb_patch',
+          tierId: 'moonpetal_patch',
+          name: 'Moonpetal Bloom (Lv.12)',
+          x: 25,
+          y: 18,
+          reqLevel: 12,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'herb_sunleaf_lake_1',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Lakeside Sunleaf (Lv.1)',
+          x: 4,
+          y: 4,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        // Lively Shoreline Timber Mix (Oak Lv.1, Silver Birch Lv.12 & Waterside Willows Lv.25 — every tree on dry land!)
+        makeTreeNode('tree_mirror_willow_1', 'willow_tree', 20, 17, 'Shoreline Willow (Lv.25)'),
+        makeTreeNode('tree_mirror_willow_2', 'willow_tree', 4, 18, 'Cove Willow (Lv.25)'),
+        makeTreeNode('tree_mirror_willow_3', 'willow_tree', 20, 4, 'North Point Willow (Lv.25)'),
+        makeTreeNode('tree_mirror_willow_4', 'willow_tree', 28, 18, 'South Bank Willow (Lv.25)'),
+        makeTreeNode('tree_mirror_oak_1', 'oak_tree', 3, 2, 'Lakeside Oak (Lv.1)'),
+        makeTreeNode('tree_mirror_oak_2', 'oak_tree', 18, 1, 'North Ridge Oak (Lv.1)'),
+        makeTreeNode('tree_mirror_oak_3', 'oak_tree', 28, 3, 'East Terrace Oak (Lv.1)'),
+        makeTreeNode('tree_mirror_oak_4', 'oak_tree', 29, 8, 'Trailhead Oak (Lv.1)'),
+        makeTreeNode('tree_mirror_birch_1', 'birch_tree', 29, 4, 'Alpine Silver Birch (Lv.12)'),
+        makeTreeNode('tree_mirror_birch_2', 'birch_tree', 15, 20, 'Shore Silver Birch (Lv.12)')
+      ],
+      portals: [
+        {
+          id: 'portal_mirrorlake_town',
+          x: 30,
+          y: 10,
+          label: 'Valenhold Haven (Town)',
+          targetZoneId: 'valenhold',
+          targetX: 2,
+          targetY: 15,
+          rect: { minX: 31.1, maxX: 32, minY: 9.9, maxY: 12.1 },
+          edge: 'east',
+          style: 'path'
+        },
+        {
+          id: 'portal_enter_mirrorlake_boathouse',
+          x: 25,
+          y: 7,
+          label: "Barnaby's Boathouse",
+          targetZoneId: 'mirrorlake_boathouse',
+          targetX: 7.5,
+          targetY: 9,
+          rect: { minX: 25.0, maxX: 26.0, minY: 6.95, maxY: 7.55 },
+          edge: 'north',
+          style: 'door'
+        },
+        {
+          id: 'portal_mirrorlake_starlight',
+          x: 8,
+          y: 15,
+          label: 'Starlight Cove (Quest Zone)',
+          targetZoneId: 'starlight_cove',
+          targetX: 11,
+          targetY: 12,
+          rect: { minX: 8.0, maxX: 10.0, minY: 14.8, maxY: 15.7 },
+          edge: 'north',
+          style: 'path',
+          requiredQuestUnlock: 'zone_starlight_cove',
+          lockedHint: 'Complete "Lantern of Starlight Cove" (Sister Elara in Valenhold) to awaken this crossing!'
+        }
+      ]
+    },
+    spawns: []
+  };
+}
+
+function buildWhisperwood(): ZoneBlueprint {
+  const w = 54;
+  const h = 32;
+  // Expansive sunlit woodland forest with mossy cliffs, waterfall silver stream & timber camp!
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+
+  // Organic winding woodland logging trails connecting Valenhold (S), Ironpeak Deep Shafts (W), & Sunbrook Crossing (E)
+  paintWindingPath(tiles, [
+    [26, 31],
+    [25, 24],
+    [26, 17],
+    [26, 10],
+    [27, 6]
+  ], 2, 'path');
+  paintWindingPath(tiles, [
+    [0, 10],
+    [9, 11],
+    [18, 10],
+    [26, 11]
+  ], 2, 'path');
+  paintWindingPath(tiles, [
+    [11, 16],
+    [21, 16],
+    [33, 16],
+    [43, 17],
+    [53, 16]
+  ], 2, 'path');
+  paintWindingPath(tiles, [
+    [11, 10],
+    [10, 18],
+    [12, 24],
+    [23, 25],
+    [33, 24],
+    [42, 24],
+    [41, 15],
+    [42, 6],
+    [33, 6],
+    [27, 6]
+  ], 2, 'path');
+
+  // Central Woodcutter Camp & Brick Hearth Terrace (organic clearing)
+  paintOrganicEllipse(tiles, 26, 15.5, 4.6, 3.0, 'path');
+  paintRect(tiles, 23, 14, 25, 16, 'stone');
+
+  // Tranquil NW cliff-fed woodland spring lagoon & northern waterfall pouring into Silver Stream!
+  paintRect(tiles, 1, 1, 7, 1, 'cliff');
+  paintOrganicEllipse(tiles, 4.5, 3.5, 3.8, 2.3, 'water');
+  // Northern Waterfall Cliff feeding the meandering Silver Stream
+  tiles[1][33] = 'cliff';
+  tiles[1][34] = 'cliff';
+  paintRect(tiles, 33, 2, 34, 14, 'water');
+  paintRect(tiles, 34, 14, 35, 18, 'water');
+  paintRect(tiles, 33, 18, 34, 31, 'water');
+  // Three wooden footbridges across Whisperwood Stream
+  paintRect(tiles, 33, 6, 34, 7, 'bridge');
+  paintRect(tiles, 33, 16, 35, 17, 'bridge');
+  paintRect(tiles, 33, 24, 34, 25, 'bridge');
+
+  // Open South (Valenhold), West (Ironpeak Deep Shafts), and East (Sunbrook Crossing) road mouths
+  tiles[31][26] = 'path';
+  tiles[31][27] = 'path';
+  tiles[10][0] = 'path';
+  tiles[11][0] = 'path';
+  tiles[16][53] = 'path';
+  tiles[17][53] = 'path';
+
+  return {
+    map: {
+      id: 'whisperwood',
+      name: 'Whisperwood Grove',
+      subtitle: 'Peaceful Forest • Sunlit Timberlands, Silver Stream & Rowan’s Logging Camp',
+      width: w,
+      height: h,
+      isSafeZone: true,
+      spawnX: 26,
+      spawnY: 29,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_woodsman',
+          name: 'Forester Rowan',
+          role: 'skilling_vendor',
+          x: 28,
+          y: 14,
+          sprite: 'npc_woodsman',
+          dialogue:
+            'Keep your blade sharp! Fell Oak, Silver Birch, Weeping Willow, and Ancient Elderwood across the stream, or duck into the Mossy Tree Hollow up on the northeast ridge for a quick woodland tussle.'
+        }
+      ],
+      resourceNodes: [
+        // Era 1 Oak Trees (Lv.1 — West Glade & Sunlit Trails)
+        makeTreeNode('tree_oak_1', 'oak_tree', 6, 14, 'Oak Tree (Lv.1)'),
+        makeTreeNode('tree_oak_2', 'oak_tree', 15, 13, 'Oak Tree (Lv.1)'),
+        makeTreeNode('tree_oak_3', 'oak_tree', 16, 27, 'Oak Tree (Lv.1)'),
+        makeTreeNode('tree_oak_4', 'oak_tree', 4, 18, 'West Glade Oak (Lv.1)'),
+        makeTreeNode('tree_oak_5', 'oak_tree', 7, 27, 'South Clearing Oak (Lv.1)'),
+        makeTreeNode('tree_oak_6', 'oak_tree', 18, 20, 'Camp Trail Oak (Lv.1)'),
+        makeTreeNode('tree_oak_7', 'oak_tree', 4, 23, 'Mossy Hollow Oak (Lv.1)'),
+        makeTreeNode('tree_oak_8', 'oak_tree', 20, 28, 'South Gate Oak (Lv.1)'),
+        // Era 1 Silver Birch (Lv.12 — Central & North Ridges)
+        makeTreeNode('tree_birch_1', 'birch_tree', 7, 21, 'Silver Birch (Lv.12)'),
+        makeTreeNode('tree_birch_2', 'birch_tree', 22, 7, 'Silver Birch (Lv.12)'),
+        makeTreeNode('tree_birch_3', 'birch_tree', 29, 9, 'Silver Birch (Lv.12)'),
+        makeTreeNode('tree_birch_4', 'birch_tree', 18, 4, 'North Ridge Birch (Lv.12)'),
+        makeTreeNode('tree_birch_5', 'birch_tree', 46, 26, 'East Trail Birch (Lv.12)'),
+        makeTreeNode('tree_birch_6', 'birch_tree', 38, 12, 'Stream Bend Birch (Lv.12)'),
+        // Era 2 Weeping Willow (Lv.25 — Along the Silver Stream)
+        makeTreeNode('tree_willow_1', 'willow_tree', 31, 4, 'Weeping Willow (Lv.25)'),
+        makeTreeNode('tree_willow_2', 'willow_tree', 36, 20, 'Weeping Willow (Lv.25)'),
+        makeTreeNode('tree_willow_3', 'willow_tree', 36, 11, 'Stream Bank Willow (Lv.25)'),
+        makeTreeNode('tree_willow_4', 'willow_tree', 31, 27, 'Lower Stream Willow (Lv.25)'),
+        // Era 3 Ancient Elderwood (Lv.55 — East Elderwood Ridge)
+        makeTreeNode('tree_elder_1', 'elderwood_tree', 45, 10, 'Ancient Elderwood (Lv.55)'),
+        makeTreeNode('tree_elder_2', 'elderwood_tree', 47, 21, 'Ancient Elderwood (Lv.55)'),
+        makeTreeNode('tree_elder_3', 'elderwood_tree', 49, 5, 'Deep Grove Elderwood (Lv.55)'),
+        makeTreeNode('tree_elder_4', 'elderwood_tree', 48, 27, 'Old Ridge Elderwood (Lv.55)'),
+        // Woodcutter Brick Hearth (Tier 2)
+        {
+          id: 'campfire_whisperwood',
+          kind: 'campfire',
+          tierId: 'campfire_t2',
+          name: 'Woodcutter Hearth',
+          x: 24,
+          y: 15,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_whisperwood_brook_1',
+          kind: 'fishing_spot',
+          tierId: 'fly_fish',
+          name: 'Whispering Stream Eddy (Lv.10 • Fly)',
+          x: 33,
+          y: 12,
+          reqLevel: 10,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'herb_sunleaf_wood_1',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Sunleaf Herb Patch (Lv.1)',
+          x: 15,
+          y: 8,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'herb_moonpetal_wood_1',
+          kind: 'herb_patch',
+          tierId: 'moonpetal_patch',
+          name: 'Moonpetal Bloom (Lv.12)',
+          x: 10,
+          y: 4,
+          reqLevel: 12,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'herb_emberroot_wood_1',
+          kind: 'herb_patch',
+          tierId: 'emberroot_patch',
+          name: 'Emberroot Cluster (Lv.25)',
+          x: 39,
+          y: 27,
+          reqLevel: 25,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_whisperwood_town',
+          x: 26,
+          y: 30,
+          label: 'Valenhold Haven (Town)',
+          targetZoneId: 'valenhold',
+          targetX: 34,
+          targetY: 2,
+          rect: { minX: 25.9, maxX: 28.1, minY: 31.1, maxY: 32 },
+          edge: 'south',
+          style: 'path'
+        },
+        {
+          id: 'portal_whisperwood_depths',
+          x: 1,
+          y: 10,
+          label: 'Ironpeak Deep Shafts (Lv. 10–15)',
+          targetZoneId: 'ironpeak_depths',
+          targetX: 41,
+          targetY: 22,
+          rect: { minX: 0, maxX: 0.9, minY: 9.9, maxY: 12.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_whisperwood_sunbrook',
+          x: 52,
+          y: 16,
+          label: 'Sunbrook Crossing (Lv. 4–10)',
+          targetZoneId: 'sunbrook_crossing',
+          targetX: 2,
+          targetY: 10,
+          rect: { minX: 53.1, maxX: 54, minY: 15.9, maxY: 18.1 },
+          edge: 'east',
+          style: 'path'
+        },
+        {
+          id: 'portal_enter_lair_whisper_hollow',
+          x: 44,
+          y: 7,
+          label: 'Mossy Tree Hollow (Lv. 4–6 Lair)',
+          targetZoneId: 'lair_whisper_hollow',
+          targetX: 9,
+          targetY: 11,
+          rect: { minX: 43.6, maxX: 45.4, minY: 6.6, maxY: 7.8 },
+          style: 'lair'
+        }
+      ]
+    },
+    spawns: []
+  };
+}
+
+function buildStarlightCove(): ZoneBlueprint {
+  const w = 24;
+  const h = 16;
+  const tiles = makeGrid(w, h, 'water', 'water');
+
+  // Lush central crescent island surrounded by moonlit waters
+  paintRect(tiles, 4, 3, 19, 12, 'grass');
+  // Trim outer island corners for organic cove silhouette
+  tiles[3][4] = 'water';
+  tiles[3][5] = 'water';
+  tiles[3][18] = 'water';
+  tiles[3][19] = 'water';
+  tiles[12][4] = 'water';
+  tiles[12][19] = 'water';
+
+  // Cobblestone Starlight Shrine & warm dirt boardwalks
+  paintRect(tiles, 10, 6, 13, 8, 'stone');
+  paintRect(tiles, 11, 8, 12, 13, 'path');
+  paintRect(tiles, 6, 7, 17, 7, 'path');
+
+  // Arrival South Pier + West & East Deep-Water Fishing Piers + West Shoals Crossing Pier
+  paintRect(tiles, 11, 13, 12, 14, 'bridge');
+  paintRect(tiles, 2, 7, 4, 7, 'bridge');
+  paintRect(tiles, 1, 9, 4, 10, 'bridge');
+  paintRect(tiles, 19, 7, 21, 7, 'bridge');
+  paintRect(tiles, 11, 2, 12, 3, 'bridge');
+
+  return {
+    map: {
+      id: 'starlight_cove',
+      name: 'Starlight Cove',
+      subtitle: 'Quest-Unlocked Sanctuary • Deep Waters & Ancient Elderwoods',
+      width: w,
+      height: h,
+      isSafeZone: true,
+      spawnX: 11,
+      spawnY: 13,
+      tiles,
+      npcs: [],
+      resourceNodes: [
+        // High-tier Deep Dropoff & Cove fishing spots
+        {
+          id: 'fish_cove_west',
+          kind: 'fishing_spot',
+          tierId: 'deep_fish',
+          name: 'Starlight Deep (Lv.45 • Harpoon)',
+          x: 2,
+          y: 6,
+          reqLevel: 45,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_cove_north',
+          kind: 'fishing_spot',
+          tierId: 'deep_fish',
+          name: 'Starlight Deep (Lv.45 • Harpoon)',
+          x: 11,
+          y: 1,
+          reqLevel: 45,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_cove_east',
+          kind: 'fishing_spot',
+          tierId: 'fly_fish',
+          name: 'Moonlit Reef (Lv.10 • Fly)',
+          x: 21,
+          y: 6,
+          reqLevel: 10,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        // Rare timber groves (Weeping Willow & Ancient Elderwood)
+        makeTreeNode('tree_cove_willow_1', 'willow_tree', 7, 5),
+        makeTreeNode('tree_cove_willow_2', 'willow_tree', 16, 5),
+        makeTreeNode('tree_cove_elder_1', 'elderwood_tree', 7, 9),
+        makeTreeNode('tree_cove_elder_2', 'elderwood_tree', 16, 9),
+        makeTreeNode('tree_cove_birch_nw', 'birch_tree', 6, 4),
+        makeTreeNode('tree_cove_willow_ne', 'willow_tree', 17, 4),
+        makeTreeNode('tree_cove_willow_sw', 'willow_tree', 6, 11),
+        makeTreeNode('tree_cove_elder_se', 'elderwood_tree', 17, 11),
+        // Sanctuary Starlight Master Kitchen (Tier 4 • 0% Burn!)
+        {
+          id: 'campfire_starlight_cove',
+          kind: 'campfire',
+          tierId: 'kitchen_t4',
+          name: 'Starlight Kitchen',
+          x: 11,
+          y: 6,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_starlight_mirrorlake',
+          x: 11,
+          y: 14,
+          label: 'Return to Mirrorlake Shores',
+          targetZoneId: 'mirrorlake',
+          targetX: 8,
+          targetY: 16,
+          rect: { minX: 10.9, maxX: 13.1, minY: 14.1, maxY: 15.0 },
+          edge: 'south',
+          style: 'path'
+        },
+        {
+          id: 'portal_cove_shoals',
+          x: 1,
+          y: 9,
+          label: 'Starlight Shoals (Lv. 101–120)',
+          targetZoneId: 'starlight_shoals',
+          targetX: 24,
+          targetY: 9,
+          rect: { minX: 0.9, maxX: 1.8, minY: 8.8, maxY: 11.0 },
+          edge: 'west',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: []
+  };
+}
+
+function buildStarlightShoals(): ZoneBlueprint {
+  const w = 28;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'water', 'water');
+
+  // Moonlit coastal reef island surrounded by starlit waters
+  paintRect(tiles, 4, 3, 23, 16, 'sand');
+  tiles[3][4] = 'water';
+  tiles[3][23] = 'water';
+  tiles[16][4] = 'water';
+  tiles[16][23] = 'water';
+
+  // Elevated moonstone sanctum plateau at center of the reef
+  paintRect(tiles, 9, 6, 18, 13, 'floor_sanctum');
+  paintRect(tiles, 5, 9, 23, 10, 'stone');
+
+  // East arrival pier (from Starlight Cove) & West deep-water fishing pier
+  paintRect(tiles, 23, 9, 26, 10, 'bridge');
+  paintRect(tiles, 3, 9, 5, 10, 'bridge');
+
+  return {
+    map: {
+      id: 'starlight_shoals',
+      name: 'Starlight Shoals',
+      subtitle: 'Era 6 Astral Reef • Lv. 101–120 Tidal Stalkers, Tidecallers & Astral Leviathan Guards',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 24,
+      spawnY: 9,
+      tiles,
+      npcs: [],
+      resourceNodes: [
+        {
+          id: 'ore_starlight_shoals_1',
+          kind: 'ore_vein',
+          tierId: 'starlight_vein',
+          name: 'Starlight Crystal Vein (Lv.85)',
+          x: 6,
+          y: 5,
+          reqLevel: 85,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 36_000
+        },
+        makeTreeNode('tree_elderwood_shoals_1', 'elderwood_tree', 21, 5),
+        {
+          id: 'herb_frostbloom_shoals_1',
+          kind: 'herb_patch',
+          tierId: 'frostbloom_patch',
+          name: 'Frostbloom Blossom (Lv.84)',
+          x: 6,
+          y: 15,
+          reqLevel: 84,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 25_000
+        },
+        {
+          id: 'essence_shoals_1',
+          kind: 'rune_essence_rock',
+          tierId: 'pure_essence_rock',
+          name: 'Pure Astral Monolith (Lv.60)',
+          x: 21,
+          y: 15,
+          reqLevel: 60,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'fish_shoals_west',
+          kind: 'fishing_spot',
+          tierId: 'deep_fish',
+          name: 'Starlight Deep (Lv.45 • Harpoon)',
+          x: 2,
+          y: 9,
+          reqLevel: 45,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_shoals_cove',
+          x: 26,
+          y: 9,
+          label: 'Starlight Cove (Safe Sanctuary)',
+          targetZoneId: 'starlight_cove',
+          targetX: 3,
+          targetY: 9,
+          rect: { minX: 25.9, maxX: 26.8, minY: 8.8, maxY: 11.0 },
+          edge: 'east',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      { templateId: 'tidal_stalker', x: 8, y: 6 },
+      { templateId: 'tidal_stalker', x: 10, y: 14 },
+      { templateId: 'tidal_stalker', x: 17, y: 14 },
+      { templateId: 'abyssal_tidecaller', x: 13, y: 5 },
+      { templateId: 'abyssal_tidecaller', x: 17, y: 7 },
+      { templateId: 'abyssal_tidecaller', x: 11, y: 10 },
+      { templateId: 'astral_leviathan_guard', x: 8, y: 10 },
+      { templateId: 'astral_leviathan_guard', x: 19, y: 10 }
+    ]
+  };
+}
+
+function buildIronpeak(): ZoneBlueprint {
+  const w = 38;
+  const h = 18;
+  const tiles = makeGrid(w, h, 'stone', 'wall');
+
+  // Spacious expanded Quarry Canyon terraces, northern deep-vein slate ledge, & east mining amphitheater
+  paintRect(tiles, 2, 2, 35, 15, 'stone');
+  paintRect(tiles, 3, 2, 34, 6, 'floor_crypt');
+  // Main Valenhold-to-Frostpeak quarry haulage road
+  paintRect(tiles, 10, 7, 15, 16, 'path');
+  // Broad east-west minecart corridor linking West Pit -> Central Forge -> East Smelting Yard -> Deep Shafts Tunnel
+  paintRect(tiles, 4, 11, 37, 13, 'path');
+  // Dedicated East Smelting Foundry Yard slate pad
+  paintRect(tiles, 19, 8, 27, 13, 'floor_crypt');
+  paintRect(tiles, 20, 9, 26, 12, 'stone');
+
+  // South exit gap returning to Valenhold Haven (preserves classic x=12..13 approach!)
+  tiles[17][12] = 'path';
+  tiles[17][13] = 'path';
+
+  // East Deep Shafts Mine Tunnel mouth (2 tiles tall right off the minecart haulage line!)
+  tiles[11][37] = 'path';
+  tiles[12][37] = 'path';
+  tiles[13][37] = 'wall';
+
+  // North Alpine Pass ascending to Frostpeak Summit (2 tiles wide)
+  tiles[0][12] = 'snow';
+  tiles[0][13] = 'snow';
+  tiles[1][12] = 'snow';
+  tiles[1][13] = 'snow';
+  tiles[2][12] = 'snow';
+  tiles[2][13] = 'snow';
+
+  // Decorative quarry pillars & glowing lava slag channels flanking the forge & smelting yard
+  tiles[7][7] = 'wall';
+  tiles[7][18] = 'wall';
+  tiles[7][29] = 'wall';
+  tiles[10][7] = 'lava_crack';
+  tiles[9][19] = 'lava_crack';
+  tiles[9][27] = 'lava_crack';
+
+  return {
+    map: {
+      id: 'ironpeak',
+      name: 'Ironpeak Quarry',
+      subtitle: 'Peaceful Quarry • Deep Ore Seams, East Blast Smelter & Quarry Forge',
+      width: w,
+      height: h,
+      isSafeZone: true,
+      spawnX: 12,
+      spawnY: 15,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_miner',
+          name: 'Master Miner Torin',
+          role: 'miner',
+          x: 14,
+          y: 10,
+          sprite: 'npc_miner',
+          dialogue:
+            "Strike true against the quarry seams! Smelt your ore into gleaming bars at the East Blast Smelter, hammer Tier 1–2 gear at my Quarry Forge, or visit Orin's Grand Smithy in Valenhold for masterwork armor & blades!"
+        },
+        {
+          id: 'npc_prospector_durn',
+          name: 'Old Prospector Durn',
+          role: 'explorer',
+          x: 20,
+          y: 5,
+          sprite: 'npc_miner',
+          dialogue:
+            'Hear that rumbling behind the timber door? My old drift caved open into a monster pocket — swoopers and a mossy stone golem took over my favorite seam!'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'anvil_ironpeak',
+          kind: 'anvil',
+          tierId: 'anvil_t2',
+          name: 'Quarry Forge',
+          x: 10,
+          y: 10,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'smelter_ironpeak',
+          kind: 'anvil',
+          tierId: 'smelter_t2',
+          name: 'Blast Smelter',
+          x: 23,
+          y: 10,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'ore_copper_1',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Copper Seam (Lv.1)',
+          x: 4,
+          y: 14,
+          reqLevel: 1,
+          hp: 3,
+          maxHp: 3,
+          depletedUntil: 0,
+          respawnMs: 16_000
+        },
+        {
+          id: 'ore_copper_2',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Copper Seam (Lv.1)',
+          x: 8,
+          y: 14,
+          reqLevel: 1,
+          hp: 3,
+          maxHp: 3,
+          depletedUntil: 0,
+          respawnMs: 16_000
+        },
+        {
+          id: 'ore_copper_3',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Copper Seam (Lv.1)',
+          x: 18,
+          y: 14,
+          reqLevel: 1,
+          hp: 3,
+          maxHp: 3,
+          depletedUntil: 0,
+          respawnMs: 16_000
+        },
+        {
+          id: 'ore_copper_4',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Copper Seam (Lv.1)',
+          x: 28,
+          y: 14,
+          reqLevel: 1,
+          hp: 3,
+          maxHp: 3,
+          depletedUntil: 0,
+          respawnMs: 16_000
+        },
+        {
+          id: 'ore_iron_1',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Iron Vein (Lv.3)',
+          x: 4,
+          y: 9,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        {
+          id: 'ore_iron_2',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Iron Vein (Lv.3)',
+          x: 31,
+          y: 14,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        {
+          id: 'ore_iron_3',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Iron Vein (Lv.3)',
+          x: 33,
+          y: 15,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        {
+          id: 'ore_iron_4',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Iron Vein (Lv.3)',
+          x: 31,
+          y: 9,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        {
+          id: 'ore_iron_5',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Iron Vein (Lv.3)',
+          x: 34,
+          y: 9,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        {
+          id: 'ore_mithril_1',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Mithril Lode (Lv.5)',
+          x: 6,
+          y: 4,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 24_000
+        },
+        {
+          id: 'ore_mithril_2',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Mithril Lode (Lv.5)',
+          x: 19,
+          y: 4,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 24_000
+        },
+        {
+          id: 'ore_mithril_3',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Mithril Lode (Lv.5)',
+          x: 27,
+          y: 4,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 24_000
+        },
+        {
+          id: 'ore_mithril_4',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Mithril Lode (Lv.5)',
+          x: 33,
+          y: 5,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 24_000
+        },
+        {
+          id: 'ore_starlight_1',
+          kind: 'ore_vein',
+          tierId: 'starlight_vein',
+          name: 'Starlight Crystal Vein (Lv.7)',
+          x: 10,
+          y: 3,
+          reqLevel: 7,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 28_000
+        },
+        {
+          id: 'ore_starlight_2',
+          kind: 'ore_vein',
+          tierId: 'starlight_vein',
+          name: 'Starlight Crystal Vein (Lv.7)',
+          x: 16,
+          y: 3,
+          reqLevel: 7,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 28_000
+        },
+        {
+          id: 'ore_starlight_3',
+          kind: 'ore_vein',
+          tierId: 'starlight_vein',
+          name: 'Starlight Crystal Vein (Lv.7)',
+          x: 30,
+          y: 3,
+          reqLevel: 7,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 28_000
+        },
+        {
+          id: 'essence_ironpeak_1',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Rune Essence Monolith (Lv.1)',
+          x: 15,
+          y: 14,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'essence_ironpeak_2',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Rune Essence Monolith (Lv.1)',
+          x: 6,
+          y: 7,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'essence_ironpeak_3',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Rune Essence Monolith (Lv.1)',
+          x: 25,
+          y: 6,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'herb_emberroot_ironpeak_1',
+          kind: 'herb_patch',
+          tierId: 'emberroot_patch',
+          name: 'Emberroot Cluster (Lv.5)',
+          x: 22,
+          y: 6,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        {
+          id: 'herb_emberroot_ironpeak_2',
+          kind: 'herb_patch',
+          tierId: 'emberroot_patch',
+          name: 'Emberroot Cluster (Lv.5)',
+          x: 34,
+          y: 15,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_ironpeak_town',
+          x: 12,
+          y: 16,
+          label: 'Return to Valenhold Haven',
+          targetZoneId: 'valenhold',
+          targetX: 4,
+          targetY: 2,
+          rect: { minX: 11.9, maxX: 14.1, minY: 17.1, maxY: 18 },
+          edge: 'south',
+          style: 'path'
+        },
+        {
+          id: 'portal_ironpeak_frostpeak',
+          x: 13,
+          y: 1,
+          label: 'Frostpeak Summit (Lv. 81–90)',
+          targetZoneId: 'frostpeak_summit',
+          targetX: 6,
+          targetY: 17,
+          rect: { minX: 11.9, maxX: 14.1, minY: 0, maxY: 0.9 },
+          edge: 'north',
+          style: 'path'
+        },
+        {
+          id: 'portal_ironpeak_depths',
+          x: 36,
+          y: 11,
+          label: 'Ironpeak Deep Shafts (Lv. 10–15)',
+          targetZoneId: 'ironpeak_depths',
+          targetX: 2,
+          targetY: 14,
+          rect: { minX: 37.1, maxX: 38, minY: 10.9, maxY: 13.1 },
+          edge: 'east',
+          style: 'path'
+        },
+        {
+          id: 'portal_enter_lair_prospector_shaft',
+          x: 23,
+          y: 3,
+          label: 'Collapsed Mine Pocket (Lv. 8–11 Lair)',
+          targetZoneId: 'lair_prospector_shaft',
+          targetX: 10,
+          targetY: 12,
+          rect: { minX: 22.6, maxX: 24.4, minY: 2.6, maxY: 3.7 },
+          style: 'lair'
+        }
+      ]
+    },
+    spawns: []
+  };
+}
+
+function buildSunscorchedDunes(): ZoneBlueprint {
+  const w = 28;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'sand', 'wall');
+
+  // Golden desert caravan road
+  paintRect(tiles, 1, 8, 25, 10, 'path');
+
+  // Nomad Oasis Sanctuary stone terrace
+  paintRect(tiles, 10, 6, 16, 9, 'stone');
+
+  // Turquoise Mirage Oasis pool + wooden fishing dock
+  paintRect(tiles, 9, 11, 16, 15, 'water');
+  tiles[11][9] = 'sand';
+  tiles[15][9] = 'sand';
+  tiles[15][16] = 'sand';
+  paintRect(tiles, 12, 10, 13, 11, 'bridge');
+
+  // Sandstone obelisks & desert mesa ruins for tactical kiting
+  tiles[4][7] = 'wall';
+  tiles[4][8] = 'wall';
+  tiles[4][19] = 'wall';
+  tiles[14][4] = 'wall';
+  tiles[14][21] = 'wall';
+  tiles[15][21] = 'wall';
+
+  // Open west canyon (Ashen Citadel) and east pass (Mirage Canyon)
+  tiles[8][0] = 'sand';
+  tiles[9][0] = 'sand';
+  tiles[10][0] = 'sand';
+  tiles[9][27] = 'sand';
+  tiles[10][27] = 'sand';
+
+  return {
+    map: {
+      id: 'sunscorched_dunes',
+      name: 'Sunscorched Dunes',
+      subtitle: 'Era 4 Desert Frontier • Lv. 61–70 Mirage Oasis & Nomad Camp',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 2,
+      spawnY: 9,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_zahra',
+          name: 'Nomad Sage Zahra',
+          role: 'apothecary',
+          x: 13,
+          y: 7,
+          sprite: 'npc_zahra',
+          dialogue:
+            'Peace upon your steps, traveler. Brew Desert Saffron at our oasis cauldron—and beware the Sand Djinns beyond the palms!'
+        },
+        {
+          id: 'board_sunscorched_dunes',
+          name: 'Oasis Caravan Quest Board',
+          role: 'quest_board',
+          x: 15,
+          y: 9,
+          sprite: 'quest_board',
+          dialogue:
+            'Daily desert caravan contracts, sun-glass & mirage trophies, apothecary orders, and regional desert hunts.'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'cauldron_dunes',
+          kind: 'cauldron',
+          tierId: 'cauldron',
+          name: 'Nomad Oasis Cauldron',
+          x: 15,
+          y: 7,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'altar_dunes',
+          kind: 'rune_altar',
+          tierId: 'rune_altar',
+          name: 'Sunfire Runic Altar',
+          x: 11,
+          y: 7,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_dunes_oasis',
+          kind: 'fishing_spot',
+          tierId: 'oasis_fish',
+          name: 'Mirage Oasis (Lv.5 • Fly)',
+          x: 12,
+          y: 12,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'herb_saffron_dunes_1',
+          kind: 'herb_patch',
+          tierId: 'saffron_patch',
+          name: 'Desert Saffron Tuft (Lv.7)',
+          x: 6,
+          y: 5,
+          reqLevel: 7,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        },
+        {
+          id: 'herb_saffron_dunes_2',
+          kind: 'herb_patch',
+          tierId: 'saffron_patch',
+          name: 'Desert Saffron Tuft (Lv.7)',
+          x: 21,
+          y: 5,
+          reqLevel: 7,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        },
+        {
+          id: 'herb_saffron_dunes_3',
+          kind: 'herb_patch',
+          tierId: 'saffron_patch',
+          name: 'Desert Saffron Tuft (Lv.7)',
+          x: 19,
+          y: 16,
+          reqLevel: 7,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        },
+        {
+          id: 'essence_dunes_1',
+          kind: 'rune_essence_rock',
+          tierId: 'pure_essence_rock',
+          name: 'Pure Astral Monolith (Lv.5)',
+          x: 4,
+          y: 16,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'essence_dunes_2',
+          kind: 'rune_essence_rock',
+          tierId: 'pure_essence_rock',
+          name: 'Pure Astral Monolith (Lv.5)',
+          x: 24,
+          y: 14,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_dunes_citadel',
+          x: 1,
+          y: 9,
+          label: 'Ashen Citadel (Lv. 51–60)',
+          targetZoneId: 'ashen_citadel',
+          targetX: 25,
+          targetY: 9,
+          rect: { minX: 0, maxX: 0.9, minY: 7.9, maxY: 11.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_dunes_mirage',
+          x: 26,
+          y: 9,
+          label: 'Mirage Canyon (Lv. 71–80)',
+          targetZoneId: 'mirage_canyon',
+          targetX: 2,
+          targetY: 9,
+          rect: { minX: 27.1, maxX: 28, minY: 8.9, maxY: 11.1 },
+          edge: 'east',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      // Focused 3-type desert roster (5 melee vs 2 ranged)
+      { templateId: 'dune_scorpion', x: 6, y: 6 },
+      { templateId: 'dune_scorpion', x: 7, y: 16 },
+      { templateId: 'dune_scorpion', x: 19, y: 12 },
+      { templateId: 'desert_raider', x: 18, y: 6 },
+      { templateId: 'desert_raider', x: 19, y: 16 },
+      { templateId: 'sand_djinn', x: 22, y: 6 },
+      { templateId: 'sand_djinn', x: 23, y: 16 }
+    ]
+  };
+}
+
+function buildFrostpeakSummit(): ZoneBlueprint {
+  const w = 28;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'snow', 'wall');
+
+  // Walkable frozen alpine glacier lake in the center basin
+  paintRect(tiles, 10, 8, 17, 13, 'ice');
+  tiles[8][10] = 'snow';
+  tiles[8][17] = 'snow';
+  tiles[13][10] = 'snow';
+  tiles[13][17] = 'snow';
+
+  // Summit Watch Stone Terrace (North Sanctuary overlook)
+  paintRect(tiles, 11, 3, 16, 6, 'stone');
+
+  // Snow-dusted stone trail ascending from Ironpeak Quarry (South)
+  paintRect(tiles, 5, 14, 7, 18, 'stone');
+  paintRect(tiles, 7, 14, 21, 15, 'snow');
+
+  // Alpine crags framing the battlefield
+  tiles[6][8] = 'wall';
+  tiles[6][19] = 'wall';
+
+  // Open south pass (Ironpeak Quarry) and east alpine pass (Glacier Ridge)
+  tiles[19][5] = 'snow';
+  tiles[19][6] = 'snow';
+  tiles[9][27] = 'snow';
+  tiles[10][27] = 'snow';
+  tiles[9][26] = 'snow';
+  tiles[10][26] = 'snow';
+
+  return {
+    map: {
+      id: 'frostpeak_summit',
+      name: 'Frostpeak Summit',
+      subtitle: 'Era 5 Alpine Proving Grounds • Lv. 81–90 Frost Yetis & Glacier Wyrms',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 6,
+      spawnY: 17,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_eirik',
+          name: 'Frostwarden Eirik',
+          role: 'explorer',
+          x: 14,
+          y: 4,
+          sprite: 'npc_eirik',
+          dialogue:
+            'The summit wind cuts deep, hero. Warm your hands by the watch fire, attune runes at our altar, and watch the frozen lake for Glacier Wyrms!'
+        },
+        {
+          id: 'board_frostpeak',
+          name: 'Frostpeak Watch Board',
+          role: 'quest_board',
+          x: 12,
+          y: 3,
+          sprite: 'quest_board',
+          dialogue:
+            'Daily alpine patrol contracts, frost trophy bounties, runic & timber orders, and Summit Watch warrants.'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'altar_frostpeak',
+          kind: 'rune_altar',
+          tierId: 'rune_altar',
+          name: 'Frostpeak Runic Altar',
+          x: 15,
+          y: 5,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'campfire_frostpeak',
+          kind: 'campfire',
+          tierId: 'campfire',
+          name: 'Alpine Watch Hearth',
+          x: 12,
+          y: 5,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'herb_frostbloom_1',
+          kind: 'herb_patch',
+          tierId: 'frostbloom_patch',
+          name: 'Frostbloom Blossom (Lv.9)',
+          x: 4,
+          y: 6,
+          reqLevel: 9,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 25_000
+        },
+        {
+          id: 'herb_frostbloom_2',
+          kind: 'herb_patch',
+          tierId: 'frostbloom_patch',
+          name: 'Frostbloom Blossom (Lv.9)',
+          x: 23,
+          y: 6,
+          reqLevel: 9,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 25_000
+        },
+        {
+          id: 'herb_frostbloom_3',
+          kind: 'herb_patch',
+          tierId: 'frostbloom_patch',
+          name: 'Frostbloom Blossom (Lv.9)',
+          x: 8,
+          y: 14,
+          reqLevel: 9,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 25_000
+        },
+        {
+          id: 'essence_frostpeak_1',
+          kind: 'rune_essence_rock',
+          tierId: 'pure_essence_rock',
+          name: 'Pure Astral Monolith (Lv.5)',
+          x: 3,
+          y: 13,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'essence_frostpeak_2',
+          kind: 'rune_essence_rock',
+          tierId: 'pure_essence_rock',
+          name: 'Pure Astral Monolith (Lv.5)',
+          x: 24,
+          y: 13,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'ore_starlight_frostpeak',
+          kind: 'ore_vein',
+          tierId: 'starlight_vein',
+          name: 'Starlight Crystal Vein (Lv.7)',
+          x: 14,
+          y: 2,
+          reqLevel: 7,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 28_000
+        },
+        makeTreeNode('tree_frostpeak_elder_w', 'elderwood_tree', 5, 11),
+        makeTreeNode('tree_frostpeak_elder_e', 'elderwood_tree', 22, 12),
+        makeTreeNode('tree_frostpeak_ashen_nw', 'ashen_tree', 3, 4),
+        makeTreeNode('tree_frostpeak_ashen_ne', 'ashen_tree', 24, 4)
+      ],
+      portals: [
+        {
+          id: 'portal_frostpeak_ironpeak',
+          x: 6,
+          y: 18,
+          label: 'Ironpeak Quarry (Mining)',
+          targetZoneId: 'ironpeak',
+          targetX: 13,
+          targetY: 2,
+          rect: { minX: 4.9, maxX: 7.1, minY: 19.1, maxY: 20 },
+          edge: 'south',
+          style: 'path'
+        },
+        {
+          id: 'portal_frostpeak_glacier',
+          x: 26,
+          y: 10,
+          label: 'Glacier Ridge (Lv. 91–100)',
+          targetZoneId: 'glacier_ridge',
+          targetX: 2,
+          targetY: 10,
+          rect: { minX: 27.1, maxX: 28, minY: 8.9, maxY: 11.1 },
+          edge: 'east',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      // Focused 3-type alpine roster (5 melee vs 2 ranged)
+      { templateId: 'frost_yeti', x: 5, y: 9 },
+      { templateId: 'frost_yeti', x: 9, y: 16 },
+      { templateId: 'frost_yeti', x: 19, y: 15 },
+      { templateId: 'frost_berserker', x: 8, y: 7 },
+      { templateId: 'frost_berserker', x: 19, y: 8 },
+      { templateId: 'glacier_wyrm', x: 12, y: 10 },
+      { templateId: 'glacier_wyrm', x: 16, y: 11 }
+    ]
+  };
+}
+
+function buildObsidianCaldera(): ZoneBlueprint {
+  const w = 28;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'floor_crypt', 'wall');
+
+  // Volcanic obsidian highway from west entrance across the magma basin
+  paintRect(tiles, 1, 9, 26, 11, 'stone');
+  paintRect(tiles, 10, 4, 24, 15, 'floor_crypt');
+  paintRect(tiles, 13, 8, 19, 12, 'stone'); // Central Caldera Crucible
+
+  // Glowing molten magma pools framing the arena (rendered as glowing lava by caldera biome)
+  paintRect(tiles, 7, 3, 10, 5, 'water');
+  paintRect(tiles, 7, 14, 10, 16, 'water');
+  paintRect(tiles, 21, 3, 24, 5, 'water');
+  paintRect(tiles, 21, 14, 24, 16, 'water');
+
+  // Basalt pillars providing tactical cover against Pyro Acolyte volleys
+  tiles[6][13] = 'wall';
+  tiles[6][19] = 'wall';
+  tiles[13][13] = 'wall';
+  tiles[13][19] = 'wall';
+
+  // Open west pass (Glacier Ridge) and east pass (Caldera Core)
+  tiles[9][0] = 'stone';
+  tiles[10][0] = 'stone';
+  tiles[9][27] = 'stone';
+  tiles[10][27] = 'stone';
+
+  return {
+    map: {
+      id: 'obsidian_caldera',
+      name: 'Obsidian Caldera',
+      subtitle: 'Era 7 Volcanic Rim • Lv. 121–132 Magma Hounds & Pyro Acolytes',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 2,
+      spawnY: 10,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_ash_watcher',
+          name: 'Ash-Watcher Ignis',
+          role: 'explorer',
+          x: 6,
+          y: 11,
+          sprite: 'npc_slayer',
+          dialogue:
+            'Only seasoned 2nd-Job champions endure the air of Obsidian Caldera. Keep your remedies ready—beyond the eastern lava arch beats the Caldera Core.'
+        },
+        {
+          id: 'board_caldera',
+          name: 'Caldera Watch Board',
+          role: 'quest_board',
+          x: 4,
+          y: 12,
+          sprite: 'quest_board',
+          dialogue:
+            'Volcanic rim contracts, magma core trophies, and apex Obsidian Caldera hunting warrants.'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'campfire_caldera',
+          kind: 'campfire',
+          tierId: 'campfire',
+          name: 'Caldera Watch Brazier',
+          x: 4,
+          y: 8,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'ore_magma_caldera',
+          kind: 'ore_vein',
+          tierId: 'magma_vein',
+          name: 'Magma Ore Vein (Lv.9)',
+          x: 4,
+          y: 13,
+          reqLevel: 9,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 28_000
+        },
+        {
+          id: 'herb_emberbloom_caldera',
+          kind: 'herb_patch',
+          tierId: 'emberbloom_patch',
+          name: 'Emberbloom Blossom (Lv.10)',
+          x: 6,
+          y: 7,
+          reqLevel: 10,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        },
+        {
+          id: 'tree_ashen_caldera',
+          kind: 'tree',
+          tierId: 'ashen_tree',
+          name: 'Ashen Ironwood (Lv.9)',
+          x: 5,
+          y: 4,
+          reqLevel: 9,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 30_000
+        },
+        {
+          id: 'fish_cinder_caldera',
+          kind: 'fishing_spot',
+          tierId: 'caldera_fish',
+          name: 'Thermal Vent (Lv.120 • Harpoon)',
+          x: 7,
+          y: 15,
+          reqLevel: 120,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'ore_magma_caldera_2',
+          kind: 'ore_vein',
+          tierId: 'magma_vein',
+          name: 'Magma Ore Vein (Lv.9)',
+          x: 24,
+          y: 7,
+          reqLevel: 9,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 28_000
+        },
+        {
+          id: 'tree_ashen_caldera_2',
+          kind: 'tree',
+          tierId: 'ashen_tree',
+          name: 'Ashen Ironwood (Lv.9)',
+          x: 24,
+          y: 17,
+          reqLevel: 9,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 30_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_caldera_glacier',
+          x: 1,
+          y: 10,
+          label: 'Glacier Ridge (Lv. 91–100)',
+          targetZoneId: 'glacier_ridge',
+          targetX: 25,
+          targetY: 10,
+          rect: { minX: 0, maxX: 0.9, minY: 8.9, maxY: 11.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_caldera_core',
+          x: 26,
+          y: 10,
+          label: 'Caldera Core (Lv. 133–140)',
+          targetZoneId: 'caldera_core',
+          targetX: 2,
+          targetY: 10,
+          rect: { minX: 27.1, maxX: 28, minY: 8.9, maxY: 11.1 },
+          edge: 'east',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      // Focused 3-type volcanic rim roster (5 melee vs 2 ranged)
+      { templateId: 'caldera_magma_hound', x: 11, y: 7 },
+      { templateId: 'caldera_magma_hound', x: 12, y: 14 },
+      { templateId: 'caldera_magma_hound', x: 18, y: 6 },
+      { templateId: 'caldera_ash_sentinel', x: 15, y: 10 },
+      { templateId: 'caldera_ash_sentinel', x: 20, y: 13 },
+      { templateId: 'caldera_pyro_acolyte', x: 16, y: 5 },
+      { templateId: 'caldera_pyro_acolyte', x: 23, y: 12 }
+    ]
+  };
+}
+
+// ==================== NEW SEPARATED COMBAT PROGRESSION ZONES ====================
+
+function buildBriarwoodThicket(): ZoneBlueprint {
+  const w = 56;
+  const h = 38;
+  // Natural mossy ravine cliffs & organic dark southwest bog water instead of artificial tree walls
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+  paintRect(tiles, 0, 35, 18, 37, 'water');
+  paintOrganicEllipse(tiles, 8, 36.5, 9.5, 2.4, 'water');
+  paintRect(tiles, 1, 1, 3, 2, 'cliff');
+  paintRect(tiles, 52, 1, 54, 2, 'cliff');
+  paintRect(tiles, 52, 34, 54, 36, 'cliff');
+
+  // Organic winding woodland trails linking 4 exits:
+  // West (Meadows y=20..21), NW (Sunbrook y=8..9), SW-West (Blightwood Glade y=31..32), SE (Goblin Outpost x=36..37)
+  paintWindingPath(tiles, [
+    [0, 20],
+    [10, 21],
+    [19, 20],
+    [25, 20],
+    [34, 19],
+    [43, 20]
+  ], 2, 'path'); // Main West-East Thicket Road
+  paintWindingPath(tiles, [
+    [0, 8],
+    [11, 9],
+    [20, 8],
+    [29, 9],
+    [37, 8],
+    [43, 8]
+  ], 2, 'path'); // North Spider Hollow & Wolf Ridge Trail
+  paintWindingPath(tiles, [
+    [12, 8],
+    [13, 15],
+    [12, 21],
+    [11, 27],
+    [12, 31],
+    [0, 31]
+  ], 2, 'path'); // Western Hollow Road (Sunbrook -> Meadows -> Blightwood Glade)
+  paintWindingPath(tiles, [
+    [36, 8],
+    [37, 16],
+    [36, 23],
+    [37, 29],
+    [36, 37]
+  ], 2, 'path'); // Eastern Frontier Trail (Wolf Ridge -> Troll Stronghold -> Goblin Outpost)
+  paintWindingPath(tiles, [
+    [24, 13],
+    [25, 20],
+    [24, 28]
+  ], 2, 'path'); // Central Briar Cut-Through
+  paintWindingPath(tiles, [
+    [12, 28],
+    [22, 29],
+    [31, 28],
+    [38, 29],
+    [43, 29]
+  ], 2, 'path'); // Southern Troll Stronghold Loop
+
+  // Ranger Kaelen's Frontier Outpost clearing
+  paintOrganicEllipse(tiles, 25, 20, 3.4, 2.5, 'path');
+  paintRect(tiles, 24, 19, 26, 21, 'stone');
+
+  // Waterfall-fed Shaded Woodland Spring (west-central tranquil pool crossed by wooden footbridge)
+  // Mossy rock ledge north of the plunge pool triggers live animated woodland waterfall!
+  tiles[12][18] = 'cliff';
+  tiles[12][19] = 'cliff';
+  paintOrganicEllipse(tiles, 18.5, 15.0, 2.7, 2.2, 'water');
+  paintRect(tiles, 17, 13, 20, 16, 'water');
+  // Keep shoreline willow & spider banks crisp dry grass
+  tiles[13][14] = 'grass';
+  tiles[13][15] = 'grass';
+  tiles[16][15] = 'grass';
+  tiles[17][21] = 'grass';
+  paintRect(tiles, 18, 17, 19, 19, 'bridge'); // Short angler's footbridge on south bank
+
+  // Mossy Ancient Troll Stronghold stone clearing (southeast)
+  paintOrganicEllipse(tiles, 42.5, 27.5, 4.6, 4.2, 'stone');
+  paintRect(tiles, 39, 24, 46, 31, 'stone');
+  tiles[24][41] = 'wall';
+  tiles[24][42] = 'wall';
+  tiles[24][45] = 'wall';
+  tiles[25][45] = 'wall';
+  tiles[30][40] = 'wall';
+  tiles[31][40] = 'wall';
+
+  // Carved Rocky Timber Wolf Ridge Highland Quarry (northeast — Mithril & Iron seams beneath granite bluff!)
+  paintOrganicEllipse(tiles, 44.5, 8.5, 5.1, 4.7, 'stone');
+  paintRect(tiles, 40, 4, 48, 13, 'stone');
+  paintRect(tiles, 40, 3, 49, 3, 'cliff');
+  paintRect(tiles, 49, 4, 49, 7, 'cliff');
+
+  // Open 4 road mouths cleanly
+  tiles[8][0] = 'path';
+  tiles[9][0] = 'path';
+  tiles[20][0] = 'path';
+  tiles[21][0] = 'path';
+  tiles[31][0] = 'path';
+  tiles[32][0] = 'path';
+  tiles[37][36] = 'path';
+  tiles[37][37] = 'path';
+
+  return {
+    map: {
+      id: 'briarwood_thicket',
+      name: 'Briarwood Thicket',
+      subtitle: 'Era 1 Deep Woodland • Lv. 9–16 Spider Hollow, Wolf Ridge & Moss Troll Stronghold',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 2,
+      spawnY: 20,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_ranger_kaelen',
+          name: 'Ranger Kaelen',
+          role: 'explorer',
+          x: 25,
+          y: 20,
+          sprite: 'npc_instructor_ranger',
+          dialogue:
+            'Keep your eyes on the canopy, traveler. A Broodspinner nested inside Spider Hollow just north of this clearing — clear the hollow before the webs choke the King’s Road.'
+        },
+        {
+          id: 'board_briarwood',
+          name: 'Briarwood Frontier Board',
+          role: 'quest_board',
+          x: 24,
+          y: 19,
+          sprite: 'quest_board',
+          dialogue:
+            'Briarwood frontier hunting contracts, Spider Hollow & Mossy Hollow sweeps, silk & pelt trophies, and standing deep-woods hunts.'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'herb_moonpetal_briar_1',
+          kind: 'herb_patch',
+          tierId: 'moonpetal_patch',
+          name: 'Moonpetal Bloom (Lv.3)',
+          x: 23,
+          y: 12,
+          reqLevel: 3,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'herb_sunleaf_briar_1',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Sunleaf Herb Patch (Lv.1)',
+          x: 8,
+          y: 25,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'herb_emberroot_briar_1',
+          kind: 'herb_patch',
+          tierId: 'emberroot_patch',
+          name: 'Emberroot Cluster (Lv.5)',
+          x: 47,
+          y: 32,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        {
+          id: 'fish_briar_spring_1',
+          kind: 'fishing_spot',
+          tierId: 'spear_fish',
+          name: 'Shaded Spring Pool (Lv.4 • Spear)',
+          x: 18,
+          y: 16,
+          reqLevel: 4,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        // Lively Deep-Woodland Timber Mix (Oak, Birch, Willow & Ancient Elderwood — all choppable!)
+        makeTreeNode('tree_briar_oak_1', 'oak_tree', 5, 13, 'Briar Edge Oak (Lv.1)'),
+        makeTreeNode('tree_briar_oak_2', 'oak_tree', 8, 12, 'Briar Oak (Lv.1)'),
+        makeTreeNode('tree_briar_oak_3', 'oak_tree', 6, 29, 'South Path Oak (Lv.1)'),
+        makeTreeNode('tree_briar_birch_1', 'birch_tree', 16, 4, 'North Briar Birch (Lv.3)'),
+        makeTreeNode('tree_briar_birch_2', 'birch_tree', 29, 5, 'Hollow Ridge Birch (Lv.3)'),
+        makeTreeNode('tree_briar_birch_3', 'birch_tree', 20, 24, 'Spring Trail Birch (Lv.3)'),
+        makeTreeNode('tree_briar_birch_4', 'birch_tree', 31, 24, 'Stronghold Birch (Lv.3)'),
+        makeTreeNode('tree_briar_birch_5', 'birch_tree', 49, 17, 'Wolf Ridge Birch (Lv.3)'),
+        makeTreeNode('tree_briar_willow_1', 'willow_tree', 15, 16, 'Briar Weeping Willow (Lv.5)'),
+        makeTreeNode('tree_briar_willow_2', 'willow_tree', 29, 32, 'Briar Weeping Willow (Lv.5)'),
+        makeTreeNode('tree_briar_willow_3', 'willow_tree', 14, 13, 'Spring Bank Willow (Lv.5)'),
+        makeTreeNode('tree_briar_willow_4', 'willow_tree', 22, 33, 'Bog Margin Willow (Lv.5)'),
+        makeTreeNode('tree_briar_willow_5', 'willow_tree', 29, 15, 'Hollow Creek Willow (Lv.5)'),
+        makeTreeNode('tree_briar_elder_1', 'elderwood_tree', 33, 5, 'Wild Ancient Elderwood (Lv.7)'),
+        makeTreeNode('tree_briar_elder_2', 'elderwood_tree', 48, 23, 'Wild Ancient Elderwood (Lv.7)'),
+        makeTreeNode('tree_briar_elder_3', 'elderwood_tree', 51, 9, 'Deep Thicket Elderwood (Lv.7)'),
+        makeTreeNode('tree_briar_elder_4', 'elderwood_tree', 49, 30, 'Troll Ruin Elderwood (Lv.7)'),
+        makeTreeNode('tree_briar_elder_5', 'elderwood_tree', 26, 35, 'Old Briar Elderwood (Lv.7)'),
+        {
+          id: 'ore_briar_mithril_1',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Ridge Mithril Outcrop (Lv.5)',
+          x: 46,
+          y: 6,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 24_000
+        },
+        {
+          id: 'ore_briar_iron_1',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Mossy Iron Boulder (Lv.3)',
+          x: 42,
+          y: 12,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_briarwood_meadows',
+          x: 1,
+          y: 20,
+          label: 'Whispering Meadows (Lv. 1–8)',
+          targetZoneId: 'meadows',
+          targetX: 65,
+          targetY: 22,
+          rect: { minX: 0, maxX: 0.9, minY: 19.9, maxY: 22.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_briarwood_sunbrook',
+          x: 1,
+          y: 8,
+          label: 'Sunbrook Crossing (Lv. 4–10)',
+          targetZoneId: 'sunbrook_crossing',
+          targetX: 51,
+          targetY: 16,
+          rect: { minX: 0, maxX: 0.9, minY: 7.9, maxY: 10.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_briarwood_blightwood',
+          x: 1,
+          y: 31,
+          label: 'Blightwood Glade (Lv. 13–18)',
+          targetZoneId: 'blightwood_glade',
+          targetX: 35,
+          targetY: 14,
+          rect: { minX: 0, maxX: 0.9, minY: 30.9, maxY: 33.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_briarwood_goblin',
+          x: 36,
+          y: 36,
+          label: 'Goblin Outpost (Lv. 21–30)',
+          targetZoneId: 'goblin_outpost',
+          targetX: 13,
+          targetY: 2,
+          rect: { minX: 35.9, maxX: 38.1, minY: 37.1, maxY: 38 },
+          edge: 'south',
+          style: 'path'
+        },
+        {
+          id: 'portal_enter_lair_spider_hollow',
+          x: 30,
+          y: 11,
+          label: 'Spider Hollow (Lv. 11–15 Lair)',
+          targetZoneId: 'lair_spider_hollow',
+          targetX: 11,
+          targetY: 14,
+          rect: { minX: 29.6, maxX: 31.4, minY: 10.6, maxY: 11.7 },
+          style: 'lair'
+        }
+      ]
+    },
+    spawns: [
+      // Pocket 1 — Spider Hollow (NW tangled web groves, Lv.9 • 5 Briar Spiders)
+      { templateId: 'briar_spider', x: 7, y: 6 },
+      { templateId: 'briar_spider', x: 11, y: 15 },
+      { templateId: 'briar_spider', x: 18, y: 6 },
+      { templateId: 'briar_spider', x: 24, y: 5 },
+      { templateId: 'briar_spider', x: 9, y: 24 },
+      // Pocket 2 — Timber Wolf Ridge (NE rocky clearing & south ridge, Lv.12 • 6 Timber Wolves)
+      { templateId: 'timber_wolf', x: 16, y: 26 },
+      { templateId: 'timber_wolf', x: 35, y: 6 },
+      { templateId: 'timber_wolf', x: 42, y: 7 },
+      { templateId: 'timber_wolf', x: 46, y: 10 },
+      { templateId: 'timber_wolf', x: 38, y: 14 },
+      { templateId: 'timber_wolf', x: 46, y: 15 },
+      // Pocket 3 — Moss Troll Stronghold (SE ancient stone ruins, Lv.16 • 5 Moss Trolls)
+      { templateId: 'moss_troll', x: 33, y: 26 },
+      { templateId: 'moss_troll', x: 41, y: 26 },
+      { templateId: 'moss_troll', x: 44, y: 29 },
+      { templateId: 'moss_troll', x: 39, y: 33 },
+      { templateId: 'moss_troll', x: 28, y: 33 }
+    ]
+  };
+}
+
+function buildIronpeakDepths(): ZoneBlueprint {
+  const w = 44;
+  const h = 30;
+  const tiles = makeGrid(w, h, 'floor_crypt', 'wall');
+
+  // Thick cavern rock ribs dividing West Haulage, Crystal Pool Chamber, and Deep Vein Vault
+  paintRect(tiles, 13, 1, 15, 11, 'wall');
+  paintRect(tiles, 13, 18, 15, 28, 'wall');
+  paintRect(tiles, 28, 1, 30, 9, 'wall');
+  paintRect(tiles, 28, 16, 30, 20, 'wall');
+
+  // Minecart haulage lanes & stone floors across all 3 subterranean galleries
+  paintRect(tiles, 1, 14, 38, 15, 'path'); // Main East-West Mine Haulage Gallery
+  paintRect(tiles, 6, 5, 7, 24, 'path'); // West Ore Loop
+  paintRect(tiles, 6, 5, 12, 6, 'stone');
+  paintRect(tiles, 6, 23, 12, 24, 'stone');
+  paintRect(tiles, 16, 4, 27, 25, 'stone'); // Central Crystal Pool Chamber
+  paintRect(tiles, 31, 4, 40, 25, 'stone'); // East Deep Vein Vault
+  paintRect(tiles, 34, 22, 43, 23, 'path'); // SE Hillside Exit toward Whisperwood Grove
+
+  // Subterranean Crystal Pool in Central Chamber crossed by sturdy timber mine bridge
+  paintRect(tiles, 19, 10, 24, 19, 'water');
+  paintRect(tiles, 19, 14, 24, 15, 'bridge');
+
+  // Glowing volcanic slag cracks near the deepest ore veins
+  tiles[5][36] = 'lava_crack';
+  tiles[7][39] = 'lava_crack';
+  tiles[24][34] = 'lava_crack';
+  tiles[21][10] = 'lava_crack';
+
+  // Open West tunnel mouth (Ironpeak Quarry) & Southeast hillside cave mouth (Whisperwood Grove)
+  tiles[14][0] = 'path';
+  tiles[15][0] = 'path';
+  tiles[22][43] = 'path';
+  tiles[23][43] = 'path';
+
+  return {
+    map: {
+      id: 'ironpeak_depths',
+      name: 'Ironpeak Deep Shafts',
+      subtitle: 'Era 1 Wild Cavern • Lv. 10–15 Rich Mithril/Iron Galleries, Crystal Pool & Rune Shafts',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 2,
+      spawnY: 14,
+      tiles,
+      npcs: [],
+      resourceNodes: [
+        {
+          id: 'ore_depths_iron_1',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Deep Iron Seam (Lv.3)',
+          x: 4,
+          y: 6,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'ore_depths_iron_2',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Deep Iron Seam (Lv.3)',
+          x: 10,
+          y: 25,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'ore_depths_iron_3',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Deep Iron Seam (Lv.3)',
+          x: 18,
+          y: 5,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'ore_depths_mithril_1',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Vault Mithril Lode (Lv.5)',
+          x: 34,
+          y: 5,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        },
+        {
+          id: 'ore_depths_mithril_2',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Vault Mithril Lode (Lv.5)',
+          x: 39,
+          y: 9,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        },
+        {
+          id: 'ore_depths_mithril_3',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Vault Mithril Lode (Lv.5)',
+          x: 38,
+          y: 18,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        },
+        {
+          id: 'ore_depths_starlight_1',
+          kind: 'ore_vein',
+          tierId: 'starlight_vein',
+          name: 'Deep Starlight Crystal (Lv.7)',
+          x: 40,
+          y: 4,
+          reqLevel: 7,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 26_000
+        },
+        {
+          id: 'essence_depths_1',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Crystal Chamber Monolith (Lv.1)',
+          x: 25,
+          y: 7,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'essence_depths_2',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Crystal Chamber Monolith (Lv.1)',
+          x: 18,
+          y: 23,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'fish_depths_pool_1',
+          kind: 'fishing_spot',
+          tierId: 'spear_fish',
+          name: 'Subterranean Crystal Pool (Lv.4 • Spear)',
+          x: 21,
+          y: 13,
+          reqLevel: 4,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'herb_emberroot_depths_1',
+          kind: 'herb_patch',
+          tierId: 'emberroot_patch',
+          name: 'Slag-Crack Emberroot (Lv.5)',
+          x: 33,
+          y: 25,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_depths_ironpeak',
+          x: 1,
+          y: 14,
+          label: 'Ironpeak Quarry (Smelter & Forge)',
+          targetZoneId: 'ironpeak',
+          targetX: 35,
+          targetY: 11,
+          rect: { minX: 0, maxX: 0.9, minY: 13.9, maxY: 16.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_depths_whisperwood',
+          x: 42,
+          y: 22,
+          label: 'Whisperwood Grove (Timberlands)',
+          targetZoneId: 'whisperwood',
+          targetX: 2,
+          targetY: 10,
+          rect: { minX: 43.1, maxX: 44, minY: 21.9, maxY: 24.1 },
+          edge: 'east',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      { templateId: 'briar_spider', x: 5, y: 9 },
+      { templateId: 'briar_spider', x: 9, y: 8 },
+      { templateId: 'briar_spider', x: 8, y: 19 },
+      { templateId: 'briar_spider', x: 5, y: 23 },
+      { templateId: 'timber_wolf', x: 11, y: 14 },
+      { templateId: 'timber_wolf', x: 17, y: 8 },
+      { templateId: 'timber_wolf', x: 25, y: 11 },
+      { templateId: 'timber_wolf', x: 17, y: 20 },
+      { templateId: 'timber_wolf', x: 25, y: 22 },
+      { templateId: 'moss_troll', x: 34, y: 9 },
+      { templateId: 'moss_troll', x: 37, y: 14 },
+      { templateId: 'moss_troll', x: 35, y: 20 },
+      { templateId: 'moss_troll', x: 32, y: 23 }
+    ]
+  };
+}
+
+function buildSunbrookCrossing(): ZoneBlueprint {
+  const w = 54;
+  const h = 34;
+  // Natural valley cliffs & Sunbrook River flowing cleanly into the north/south borders
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+
+  // Organic winding orchard & river-crossing trails connecting Whisperwood (W), Meadows (S), & Briarwood (E)
+  paintWindingPath(tiles, [
+    [0, 10],
+    [10, 11],
+    [16, 10],
+    [21, 10],
+    [27, 11],
+    [36, 10],
+    [43, 11]
+  ], 2, 'path'); // North Orchard & Whisperwood Road
+  paintWindingPath(tiles, [
+    [26, 33],
+    [26, 25],
+    [27, 17],
+    [27, 11]
+  ], 2, 'path'); // South Meadow River Road -> Whispering Meadows
+  paintWindingPath(tiles, [
+    [27, 16],
+    [35, 17],
+    [44, 16],
+    [53, 16]
+  ], 2, 'path'); // East Ridge Trail -> Briarwood Thicket
+  paintWindingPath(tiles, [
+    [10, 11],
+    [11, 17],
+    [10, 24],
+    [15, 25],
+    [20, 24],
+    [26, 25]
+  ], 2, 'path'); // West Farmstead Loop & South River Flats Bridge Lane
+
+  // Northern Waterfall Cliff pouring into S-curving Sunbrook River (triggers live animated waterfall!)
+  tiles[1][21] = 'cliff';
+  tiles[1][22] = 'cliff';
+  paintRect(tiles, 21, 2, 22, 11, 'water');
+  paintRect(tiles, 22, 11, 24, 13, 'water');
+  paintRect(tiles, 23, 13, 24, 22, 'water');
+  paintRect(tiles, 20, 21, 23, 23, 'water');
+  paintRect(tiles, 19, 23, 20, 33, 'water');
+
+  // Two handcrafted bridges spanning Sunbrook River
+  paintRect(tiles, 21, 10, 22, 11, 'bridge'); // North Stone-and-Timber Crossing
+  paintRect(tiles, 19, 24, 20, 25, 'bridge'); // South Orchard Footbridge
+
+  // Central Riverside Crossing Campfire Plaza
+  paintOrganicEllipse(tiles, 28.0, 15.5, 3.1, 2.8, 'stone');
+  paintRect(tiles, 26, 13, 30, 18, 'stone');
+
+  // Carved Cliffside Copper & Iron Bluff Quarry Amphitheater (northeast rockface + stone terrace + quarry ramp)
+  paintRect(tiles, 30, 3, 44, 8, 'stone');
+  paintRect(tiles, 35, 8, 38, 10, 'stone');
+  paintRect(tiles, 29, 2, 45, 2, 'cliff');
+  paintRect(tiles, 29, 3, 29, 6, 'cliff');
+  paintRect(tiles, 45, 3, 45, 7, 'cliff');
+
+  // Rustic Apple/Acorn Farmstead stone orchard wall ruins (west bank)
+  tiles[15][6] = 'wall';
+  tiles[15][7] = 'wall';
+  tiles[16][6] = 'wall';
+  tiles[21][14] = 'wall';
+  tiles[21][15] = 'wall';
+
+  // Open 3 road mouths cleanly
+  tiles[10][0] = 'path';
+  tiles[11][0] = 'path';
+  tiles[33][26] = 'path';
+  tiles[33][27] = 'path';
+  tiles[16][53] = 'path';
+  tiles[17][53] = 'path';
+
+  return {
+    map: {
+      id: 'sunbrook_crossing',
+      name: 'Sunbrook Crossing',
+      subtitle: 'Era 1 River Valley & Orchards • Lv. 4–10 Multi-Skill Fishing, Ore Bluffs & Timber',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 26,
+      spawnY: 31,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_scout_mara',
+          name: 'Scout Mara',
+          role: 'explorer',
+          x: 27,
+          y: 16,
+          sprite: 'npc_instructor_ranger',
+          dialogue:
+            'Stay sharp on the east ridge — a band of Goblin Looters built a ramshackle hut up past the ore bluff and have been raiding Valenhold supply carts!'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'fish_sunbrook_fly_1',
+          kind: 'fishing_spot',
+          tierId: 'fly_fish',
+          name: 'Sunbrook Fly Eddy (Lv.3 • Fly)',
+          x: 24,
+          y: 16,
+          reqLevel: 3,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'fish_sunbrook_cove_1',
+          kind: 'fishing_spot',
+          tierId: 'cove_fish',
+          name: 'Orchard Bend Pool (Lv.3 • Rod)',
+          x: 20,
+          y: 28,
+          reqLevel: 3,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'ore_sunbrook_copper_1',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Bluff Copper Seam (Lv.1)',
+          x: 32,
+          y: 4,
+          reqLevel: 1,
+          hp: 3,
+          maxHp: 3,
+          depletedUntil: 0,
+          respawnMs: 16_000
+        },
+        {
+          id: 'ore_sunbrook_copper_2',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Bluff Copper Seam (Lv.1)',
+          x: 36,
+          y: 4,
+          reqLevel: 1,
+          hp: 3,
+          maxHp: 3,
+          depletedUntil: 0,
+          respawnMs: 16_000
+        },
+        {
+          id: 'ore_sunbrook_iron_1',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Bluff Iron Vein (Lv.3)',
+          x: 41,
+          y: 5,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        {
+          id: 'ore_sunbrook_iron_2',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Bluff Iron Vein (Lv.3)',
+          x: 43,
+          y: 7,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        // Lively River-Valley Timber Mix (Oak, Silver Birch, Riverside Willows & 1 rare Ridge Elderwood!)
+        makeTreeNode('tree_sunbrook_oak_1', 'oak_tree', 5, 4, 'Orchard Oak (Lv.1)'),
+        makeTreeNode('tree_sunbrook_oak_2', 'oak_tree', 5, 28, 'Flats Oak (Lv.1)'),
+        makeTreeNode('tree_sunbrook_oak_3', 'oak_tree', 16, 5, 'North Bank Oak (Lv.1)'),
+        makeTreeNode('tree_sunbrook_oak_4', 'oak_tree', 36, 23, 'Meadow Bend Oak (Lv.1)'),
+        makeTreeNode('tree_sunbrook_birch_1', 'birch_tree', 14, 14, 'Orchard Silver Birch (Lv.3)'),
+        makeTreeNode('tree_sunbrook_birch_2', 'birch_tree', 33, 28, 'Orchard Silver Birch (Lv.3)'),
+        makeTreeNode('tree_sunbrook_birch_3', 'birch_tree', 46, 26, 'East Slope Birch (Lv.3)'),
+        makeTreeNode('tree_sunbrook_birch_4', 'birch_tree', 48, 6, 'Bluff Silver Birch (Lv.3)'),
+        makeTreeNode('tree_sunbrook_willow_1', 'willow_tree', 18, 19, 'Sunbrook Willow (Lv.5)'),
+        makeTreeNode('tree_sunbrook_willow_2', 'willow_tree', 26, 6, 'Sunbrook Willow (Lv.5)'),
+        makeTreeNode('tree_sunbrook_willow_3', 'willow_tree', 22, 29, 'South Bend Willow (Lv.5)'),
+        makeTreeNode('tree_sunbrook_willow_4', 'willow_tree', 25, 20, 'Crossing Bank Willow (Lv.5)'),
+        makeTreeNode('tree_sunbrook_elder_1', 'elderwood_tree', 50, 9, 'East Ridge Elderwood (Lv.7)'),
+        {
+          id: 'herb_moonpetal_sunbrook_1',
+          kind: 'herb_patch',
+          tierId: 'moonpetal_patch',
+          name: 'Riverbank Moonpetal (Lv.3)',
+          x: 16,
+          y: 29,
+          reqLevel: 3,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'campfire_sunbrook',
+          kind: 'campfire',
+          tierId: 'campfire',
+          name: 'Crossing Campfire Hearth (Tier 1)',
+          x: 28,
+          y: 14,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_sunbrook_whisperwood',
+          x: 1,
+          y: 10,
+          label: 'Whisperwood Grove (Safe Timber)',
+          targetZoneId: 'whisperwood',
+          targetX: 51,
+          targetY: 16,
+          rect: { minX: 0, maxX: 0.9, minY: 9.9, maxY: 12.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_sunbrook_meadows',
+          x: 26,
+          y: 32,
+          label: 'Whispering Meadows (Lv. 1–8)',
+          targetZoneId: 'meadows',
+          targetX: 31,
+          targetY: 2,
+          rect: { minX: 25.9, maxX: 28.1, minY: 33.1, maxY: 34 },
+          edge: 'south',
+          style: 'path'
+        },
+        {
+          id: 'portal_sunbrook_briarwood',
+          x: 52,
+          y: 16,
+          label: 'Briarwood Thicket (Lv. 9–16)',
+          targetZoneId: 'briarwood_thicket',
+          targetX: 2,
+          targetY: 8,
+          rect: { minX: 53.1, maxX: 54, minY: 15.9, maxY: 18.1 },
+          edge: 'east',
+          style: 'path'
+        },
+        {
+          id: 'portal_enter_lair_goblin_hut',
+          x: 43,
+          y: 12,
+          label: 'Goblin Raider Hut (Lv. 8–11 Lair)',
+          targetZoneId: 'lair_goblin_hut',
+          targetX: 9,
+          targetY: 12,
+          rect: { minX: 42.6, maxX: 44.4, minY: 11.6, maxY: 12.7 },
+          style: 'lair'
+        }
+      ]
+    },
+    spawns: [
+      { templateId: 'emerald_slime', x: 7, y: 20 },
+      { templateId: 'emerald_slime', x: 13, y: 27 },
+      { templateId: 'emerald_slime', x: 8, y: 29 },
+      { templateId: 'wild_boar', x: 16, y: 21 },
+      { templateId: 'wild_boar', x: 8, y: 7 },
+      { templateId: 'wild_boar', x: 14, y: 7 },
+      { templateId: 'wild_boar', x: 8, y: 15 },
+      { templateId: 'wild_boar', x: 32, y: 11 },
+      { templateId: 'wild_boar', x: 36, y: 14 },
+      { templateId: 'wild_boar', x: 31, y: 23 },
+      { templateId: 'wild_boar', x: 38, y: 27 },
+      { templateId: 'wild_boar', x: 41, y: 10 },
+      { templateId: 'wild_boar', x: 44, y: 21 },
+      { templateId: 'briar_spider', x: 46, y: 12 },
+      { templateId: 'briar_spider', x: 49, y: 22 }
+    ]
+  };
+}
+
+function buildBlightwoodGlade(): ZoneBlueprint {
+  const w = 38;
+  const h = 28;
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+
+  // Murky fen bog water edging the southwest shoreline (natural wilderness boundary)
+  paintRect(tiles, 0, 20, 1, 27, 'water');
+  paintRect(tiles, 0, 27, 25, 27, 'water');
+
+  // Atmospheric outer ring trail around the Ancient Moat
+  paintRect(tiles, 5, 4, 32, 5, 'path');
+  paintRect(tiles, 5, 22, 32, 23, 'path');
+  paintRect(tiles, 5, 4, 6, 23, 'path');
+  paintRect(tiles, 31, 4, 32, 23, 'path');
+  // North approach from Whispering Meadows & East approach from Briarwood Thicket
+  paintRect(tiles, 18, 0, 19, 8, 'path');
+  paintRect(tiles, 28, 14, 37, 15, 'path');
+
+  // Dark Crescent Moat encircling the Ancient Stone Ring
+  paintRect(tiles, 10, 8, 27, 19, 'water');
+  // Central mossy Stone Sanctum Island inside the moat
+  paintRect(tiles, 13, 10, 24, 17, 'stone');
+  // Two narrow timber bridges crossing the moat (North & East)
+  paintRect(tiles, 18, 8, 19, 10, 'bridge');
+  paintRect(tiles, 24, 14, 27, 15, 'bridge');
+
+  // Ruined moss-covered standing stones framing the Ancient Ring
+  tiles[10][13] = 'wall';
+  tiles[10][24] = 'wall';
+  tiles[17][13] = 'wall';
+  tiles[17][24] = 'wall';
+
+  // Open North (Meadows) & East (Briarwood Thicket) road mouths
+  tiles[0][18] = 'path';
+  tiles[0][19] = 'path';
+  tiles[14][37] = 'path';
+  tiles[15][37] = 'path';
+
+  return {
+    map: {
+      id: 'blightwood_glade',
+      name: 'Blightwood Glade',
+      subtitle: 'Era 1 Ancient Ruin Hollow • Lv. 13–18 Elderwood Ring, Rune Monoliths & Deep Moat',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 18,
+      spawnY: 2,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_warden_sylvi',
+          name: 'Warden Sylvi',
+          role: 'explorer',
+          x: 16,
+          y: 4,
+          sprite: 'npc_healer',
+          dialogue:
+            'Keep your lantern high, traveler. Spore Wardens have crept out of the Blighted Root Cavern on the east ridge and are choking our ancient elderwoods.'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'tree_blightwood_elder_1',
+          kind: 'tree',
+          tierId: 'elderwood_tree',
+          name: 'Gnarled Ancient Elderwood (Lv.7)',
+          x: 8,
+          y: 7,
+          reqLevel: 7,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 26_000
+        },
+        {
+          id: 'tree_blightwood_elder_2',
+          kind: 'tree',
+          tierId: 'elderwood_tree',
+          name: 'Gnarled Ancient Elderwood (Lv.7)',
+          x: 29,
+          y: 20,
+          reqLevel: 7,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 26_000
+        },
+        // Lively choppable glade perimeter trees (Willow, Elderwood & rare Ashen Ironwood)
+        makeTreeNode('tree_blightwood_ashen_nw', 'ashen_tree', 3, 3),
+        makeTreeNode('tree_blightwood_willow_w1', 'willow_tree', 3, 10),
+        makeTreeNode('tree_blightwood_elder_w2', 'elderwood_tree', 3, 17),
+        makeTreeNode('tree_blightwood_willow_sw', 'willow_tree', 8, 25),
+        makeTreeNode('tree_blightwood_elder_s', 'elderwood_tree', 22, 25),
+        makeTreeNode('tree_blightwood_willow_e1', 'willow_tree', 35, 10),
+        makeTreeNode('tree_blightwood_elder_e2', 'elderwood_tree', 35, 19),
+        makeTreeNode('tree_blightwood_ashen_se', 'ashen_tree', 34, 24),
+        {
+          id: 'essence_blightwood_1',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Ancient Ring Monolith (Lv.1)',
+          x: 15,
+          y: 12,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'essence_blightwood_2',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Ancient Ring Monolith (Lv.1)',
+          x: 22,
+          y: 16,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'fish_blightwood_moat_1',
+          kind: 'fishing_spot',
+          tierId: 'deep_fish',
+          name: 'Ancient Moat Deep (Lv.5 • Harpoon)',
+          x: 16,
+          y: 18,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'herb_emberroot_blightwood_1',
+          kind: 'herb_patch',
+          tierId: 'emberroot_patch',
+          name: 'Glade Emberroot (Lv.5)',
+          x: 8,
+          y: 20,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'herb_emberroot_blightwood_2',
+          kind: 'herb_patch',
+          tierId: 'emberroot_patch',
+          name: 'Glade Emberroot (Lv.5)',
+          x: 29,
+          y: 7,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'herb_moonpetal_blightwood_1',
+          kind: 'herb_patch',
+          tierId: 'moonpetal_patch',
+          name: 'Sanctum Moonpetal (Lv.3)',
+          x: 14,
+          y: 16,
+          reqLevel: 3,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_blightwood_meadows',
+          x: 18,
+          y: 1,
+          label: 'Whispering Meadows (Lv. 1–8)',
+          targetZoneId: 'meadows',
+          targetX: 55,
+          targetY: 43,
+          rect: { minX: 17.9, maxX: 20.1, minY: 0, maxY: 0.9 },
+          edge: 'north',
+          style: 'path'
+        },
+        {
+          id: 'portal_blightwood_briarwood',
+          x: 36,
+          y: 14,
+          label: 'Briarwood Thicket (Lv. 9–16)',
+          targetZoneId: 'briarwood_thicket',
+          targetX: 2,
+          targetY: 31,
+          rect: { minX: 37.1, maxX: 38, minY: 13.9, maxY: 16.1 },
+          edge: 'east',
+          style: 'path'
+        },
+        {
+          id: 'portal_enter_lair_blight_burrow',
+          x: 33,
+          y: 6,
+          label: 'Blighted Root Cavern (Lv. 15–18)',
+          targetZoneId: 'lair_blight_burrow',
+          targetX: 10,
+          targetY: 12,
+          rect: { minX: 32.45, maxX: 33.85, minY: 5.55, maxY: 6.85 },
+          style: 'lair'
+        }
+      ]
+    },
+    spawns: [
+      { templateId: 'timber_wolf', x: 10, y: 4 },
+      { templateId: 'timber_wolf', x: 26, y: 4 },
+      { templateId: 'timber_wolf', x: 5, y: 14 },
+      { templateId: 'timber_wolf', x: 12, y: 23 },
+      { templateId: 'timber_wolf', x: 26, y: 23 },
+      { templateId: 'moss_troll', x: 16, y: 13 },
+      { templateId: 'moss_troll', x: 21, y: 12 },
+      { templateId: 'moss_troll', x: 19, y: 15 },
+      { templateId: 'moss_troll', x: 22, y: 14 },
+      { templateId: 'moss_troll', x: 15, y: 15 }
+    ]
+  };
+}
+
+function buildGoblinOutpost(): ZoneBlueprint {
+  const w = 28;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+
+  // Beaten raider stockade dirt clearing
+  paintRect(tiles, 6, 4, 22, 15, 'path');
+  paintRect(tiles, 13, 1, 14, 15, 'path');
+  paintRect(tiles, 1, 9, 22, 10, 'path');
+  paintRect(tiles, 12, 8, 16, 11, 'stone'); // Central raider firepit plaza
+
+  // Palisade timber barricades
+  tiles[5][9] = 'wall';
+  tiles[5][10] = 'wall';
+  tiles[5][18] = 'wall';
+  tiles[5][19] = 'wall';
+  tiles[14][9] = 'wall';
+  tiles[14][19] = 'wall';
+
+  // Open north (Briarwood Thicket) and west (Sunken Catacombs) exits
+  tiles[0][13] = 'path';
+  tiles[0][14] = 'path';
+  tiles[9][0] = 'path';
+  tiles[10][0] = 'path';
+
+  return {
+    map: {
+      id: 'goblin_outpost',
+      name: 'Goblin Outpost',
+      subtitle: 'Era 2 Raider Stockade • Lv. 21–30 Goblin Footmen & Raiders',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 13,
+      spawnY: 2,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_dren',
+          name: 'Scout Captain Dren',
+          role: 'explorer',
+          x: 11,
+          y: 3,
+          sprite: 'npc_instructor_ranger',
+          dialogue:
+            'Keep your head low, traveler. Goblin raiders hold the timber stockade south of here, and the western tunnel drops straight into Sunken Catacombs.'
+        },
+        {
+          id: 'board_goblin_outpost',
+          name: 'Outpost Bounty Board',
+          role: 'quest_board',
+          x: 15,
+          y: 3,
+          sprite: 'quest_board',
+          dialogue:
+            'Era 2 frontier contracts, Goblin Outpost raider sweeps, and Sunken Catacombs undead warrants.'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'campfire_goblin_outpost',
+          kind: 'campfire',
+          tierId: 'campfire',
+          name: 'Raider Campfire',
+          x: 14,
+          y: 9,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        makeTreeNode('tree_goblin_birch_nw', 'birch_tree', 3, 3),
+        makeTreeNode('tree_goblin_willow_ne', 'willow_tree', 24, 3),
+        makeTreeNode('tree_goblin_willow_w', 'willow_tree', 3, 6),
+        makeTreeNode('tree_goblin_elder_sw', 'elderwood_tree', 3, 15),
+        makeTreeNode('tree_goblin_elder_se', 'elderwood_tree', 24, 15),
+        makeTreeNode('tree_goblin_birch_e', 'birch_tree', 25, 11)
+      ],
+      portals: [
+        {
+          id: 'portal_goblin_briarwood',
+          x: 13,
+          y: 1,
+          label: 'Briarwood Thicket (Lv. 9–16)',
+          targetZoneId: 'briarwood_thicket',
+          targetX: 36,
+          targetY: 35,
+          rect: { minX: 12.9, maxX: 15.1, minY: 0, maxY: 0.9 },
+          edge: 'north',
+          style: 'path'
+        },
+        {
+          id: 'portal_goblin_catacombs',
+          x: 1,
+          y: 9,
+          label: 'Sunken Catacombs (Lv. 31–40)',
+          targetZoneId: 'sunken_catacombs',
+          targetX: 25,
+          targetY: 9,
+          rect: { minX: 0, maxX: 0.9, minY: 8.9, maxY: 11.1 },
+          edge: 'west',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      // Focused 2-type goblin camp (4 melee vs 2 ranged)
+      { templateId: 'goblin_cutthroat', x: 8, y: 7 },
+      { templateId: 'goblin_cutthroat', x: 19, y: 7 },
+      { templateId: 'goblin_cutthroat', x: 10, y: 13 },
+      { templateId: 'goblin_cutthroat', x: 19, y: 13 },
+      { templateId: 'goblin_scout', x: 23, y: 9 },
+      { templateId: 'goblin_scout', x: 15, y: 15 }
+    ]
+  };
+}
+
+function buildSunkenCatacombs(): ZoneBlueprint {
+  const w = 28;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'floor_crypt', 'wall');
+
+  // Ancient subterranean bone-crypt chambers
+  paintRect(tiles, 1, 9, 26, 10, 'stone');
+  paintRect(tiles, 6, 4, 21, 15, 'floor_crypt');
+  paintRect(tiles, 12, 7, 15, 12, 'stone');
+
+  // Crypt columns
+  tiles[6][9] = 'wall';
+  tiles[6][18] = 'wall';
+  tiles[13][9] = 'wall';
+  tiles[13][18] = 'wall';
+
+  // Open east (Goblin Outpost) and west (Ashen Ruins) dungeon passages
+  tiles[9][27] = 'stone';
+  tiles[10][27] = 'stone';
+  tiles[9][0] = 'stone';
+  tiles[10][0] = 'stone';
+
+  return {
+    map: {
+      id: 'sunken_catacombs',
+      name: 'Sunken Catacombs',
+      subtitle: 'Era 2 Undead Crypts • Lv. 31–40 Skeleton Swordsmen, Crypt Guards & Archers',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 25,
+      spawnY: 9,
+      tiles,
+      npcs: [],
+      resourceNodes: [
+        {
+          id: 'essence_catacombs_1',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Catacomb Rune Monolith (Lv.1)',
+          x: 13,
+          y: 16,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        },
+        {
+          id: 'ore_iron_catacombs_1',
+          kind: 'ore_vein',
+          tierId: 'iron_vein',
+          name: 'Crypt Iron Seam (Lv.3)',
+          x: 22,
+          y: 15,
+          reqLevel: 3,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 19_000
+        },
+        {
+          id: 'herb_emberroot_catacombs_1',
+          kind: 'herb_patch',
+          tierId: 'emberroot_patch',
+          name: 'Crypt Emberroot Patch (Lv.5)',
+          x: 6,
+          y: 15,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_catacombs_goblin',
+          x: 26,
+          y: 9,
+          label: 'Goblin Outpost (Lv. 21–30)',
+          targetZoneId: 'goblin_outpost',
+          targetX: 2,
+          targetY: 9,
+          rect: { minX: 27.1, maxX: 28, minY: 8.9, maxY: 11.1 },
+          edge: 'east',
+          style: 'path'
+        },
+        {
+          id: 'portal_catacombs_ruins',
+          x: 1,
+          y: 9,
+          label: 'Ashen Ruins (Lv. 41–50)',
+          targetZoneId: 'ruins',
+          targetX: 23,
+          targetY: 9,
+          rect: { minX: 0, maxX: 0.9, minY: 8.9, maxY: 11.1 },
+          edge: 'west',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      // Dedicated Skeleton Dungeon area (3 skeleton archetypes: 5 melee vs 2 ranged)
+      { templateId: 'meadow_skeleton', x: 14, y: 9 },
+      { templateId: 'meadow_skeleton', x: 7, y: 6 },
+      { templateId: 'meadow_skeleton', x: 20, y: 6 },
+      { templateId: 'crypt_skeleton', x: 10, y: 14 },
+      { templateId: 'crypt_skeleton', x: 21, y: 13 },
+      { templateId: 'bone_archer', x: 15, y: 5 },
+      { templateId: 'bone_archer', x: 18, y: 15 }
+    ]
+  };
+}
+
+function buildAshenCitadel(): ZoneBlueprint {
+  const w = 28;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'floor_sanctum', 'wall');
+
+  paintRect(tiles, 12, 1, 15, 17, 'stone');
+  paintRect(tiles, 5, 8, 26, 11, 'stone');
+
+  // Bastion obsidian columns & scorched fissures
+  tiles[5][8] = 'wall';
+  tiles[5][19] = 'wall';
+  tiles[14][8] = 'wall';
+  tiles[14][19] = 'wall';
+  tiles[7][11] = 'lava_crack';
+  tiles[12][17] = 'lava_crack';
+
+  // Open north (Ashen Ruins) and east (Sunscorched Dunes) gates
+  tiles[0][13] = 'stone';
+  tiles[0][14] = 'stone';
+  tiles[9][27] = 'sand';
+  tiles[10][27] = 'sand';
+
+  return {
+    map: {
+      id: 'ashen_citadel',
+      name: 'Ashen Citadel',
+      subtitle: 'Era 3 Cursed Sanctum Keep • Lv. 51–60 Crypt Dreadblades & Iron Golems',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 13,
+      spawnY: 2,
+      tiles,
+      npcs: [],
+      resourceNodes: [
+        {
+          id: 'herb_emberroot_citadel_1',
+          kind: 'herb_patch',
+          tierId: 'emberroot_patch',
+          name: 'Emberroot Cluster (Lv.5)',
+          x: 5,
+          y: 15,
+          reqLevel: 5,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 20_000
+        },
+        {
+          id: 'ore_mithril_citadel_1',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Citadel Mithril Seam (Lv.5)',
+          x: 22,
+          y: 15,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        },
+        {
+          id: 'essence_citadel_1',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Sanctum Rune Obelisk (Lv.1)',
+          x: 13,
+          y: 16,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 14_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_citadel_ruins',
+          x: 13,
+          y: 1,
+          label: 'Ashen Ruins (Lv. 41–50)',
+          targetZoneId: 'ruins',
+          targetX: 11,
+          targetY: 17,
+          rect: { minX: 12.9, maxX: 15.1, minY: 0, maxY: 0.9 },
+          edge: 'north',
+          style: 'path'
+        },
+        {
+          id: 'portal_citadel_dunes',
+          x: 26,
+          y: 9,
+          label: 'Sunscorched Dunes (Lv. 61–70)',
+          targetZoneId: 'sunscorched_dunes',
+          targetX: 2,
+          targetY: 9,
+          rect: { minX: 27.1, maxX: 28, minY: 8.9, maxY: 11.1 },
+          edge: 'east',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      // Focused 2-type heavy melee fortress (6 melee)
+      { templateId: 'dread_knight', x: 8, y: 7 },
+      { templateId: 'dread_knight', x: 19, y: 7 },
+      { templateId: 'dread_knight', x: 9, y: 14 },
+      { templateId: 'dread_knight', x: 20, y: 14 },
+      { templateId: 'iron_golem', x: 14, y: 10 },
+      { templateId: 'iron_golem', x: 22, y: 10 }
+    ]
+  };
+}
+
+function buildMirageCanyon(): ZoneBlueprint {
+  const w = 28;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'sand', 'wall');
+
+  paintRect(tiles, 1, 9, 24, 10, 'path');
+  paintRect(tiles, 13, 3, 14, 16, 'path');
+  paintRect(tiles, 4, 13, 7, 15, 'water'); // Desert mirage spring
+
+  // Sandstone spires
+  tiles[5][8] = 'wall';
+  tiles[5][19] = 'wall';
+  tiles[14][18] = 'wall';
+  tiles[14][19] = 'wall';
+
+  // Open west pass back to Sunscorched Dunes
+  tiles[9][0] = 'sand';
+  tiles[10][0] = 'sand';
+
+  return {
+    map: {
+      id: 'mirage_canyon',
+      name: 'Mirage Canyon',
+      subtitle: 'Era 4 Red-Sand Badlands • Lv. 71–80 Mirage Stalkers & Sand Djinns',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 2,
+      spawnY: 9,
+      tiles,
+      npcs: [],
+      resourceNodes: [
+        {
+          id: 'herb_saffron_mirage_1',
+          kind: 'herb_patch',
+          tierId: 'saffron_patch',
+          name: 'Desert Saffron Blossom (Lv.7)',
+          x: 23,
+          y: 15,
+          reqLevel: 7,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        },
+        {
+          id: 'essence_mirage_1',
+          kind: 'rune_essence_rock',
+          tierId: 'pure_essence_rock',
+          name: 'Mirage Pure Essence Spire (Lv.6)',
+          x: 5,
+          y: 16,
+          reqLevel: 6,
+          hp: 2,
+          maxHp: 2,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        },
+        {
+          id: 'ore_mithril_mirage_1',
+          kind: 'ore_vein',
+          tierId: 'mithril_vein',
+          name: 'Red-Sand Mithril Seam (Lv.5)',
+          x: 19,
+          y: 4,
+          reqLevel: 5,
+          hp: 4,
+          maxHp: 4,
+          depletedUntil: 0,
+          respawnMs: 22_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_mirage_dunes',
+          x: 1,
+          y: 9,
+          label: 'Sunscorched Dunes (Lv. 61–70)',
+          targetZoneId: 'sunscorched_dunes',
+          targetX: 25,
+          targetY: 9,
+          rect: { minX: 0, maxX: 0.9, minY: 8.9, maxY: 11.1 },
+          edge: 'west',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      // Focused 2-type canyon roster (4 melee vs 2 ranged)
+      { templateId: 'mirage_stalker', x: 8, y: 6 },
+      { templateId: 'mirage_stalker', x: 19, y: 6 },
+      { templateId: 'mirage_stalker', x: 10, y: 14 },
+      { templateId: 'mirage_stalker', x: 20, y: 13 },
+      { templateId: 'sand_djinn', x: 15, y: 11 },
+      { templateId: 'sand_djinn', x: 23, y: 9 }
+    ]
+  };
+}
+
+function buildGlacierRidge(): ZoneBlueprint {
+  const w = 28;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'snow', 'wall');
+
+  paintRect(tiles, 1, 9, 26, 10, 'stone');
+  paintRect(tiles, 9, 6, 18, 13, 'ice');
+  tiles[6][9] = 'snow';
+  tiles[6][18] = 'snow';
+  tiles[13][9] = 'snow';
+  tiles[13][18] = 'snow';
+
+  // Frozen spire cover
+  tiles[4][7] = 'wall';
+  tiles[4][20] = 'wall';
+  tiles[15][7] = 'wall';
+  tiles[15][20] = 'wall';
+
+  // Open west (Frostpeak Summit) and east (Obsidian Caldera) alpine passes
+  tiles[9][0] = 'snow';
+  tiles[10][0] = 'snow';
+  tiles[9][27] = 'stone';
+  tiles[10][27] = 'stone';
+
+  return {
+    map: {
+      id: 'glacier_ridge',
+      name: 'Glacier Ridge',
+      subtitle: 'Era 5 Frozen Vanguard Pass • Lv. 91–100 Rime Knights & Glacier Wyrms',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 2,
+      spawnY: 10,
+      tiles,
+      npcs: [],
+      resourceNodes: [
+        {
+          id: 'herb_frostbloom_glacier_1',
+          kind: 'herb_patch',
+          tierId: 'frostbloom_patch',
+          name: 'Frostbloom Blossom (Lv.9)',
+          x: 5,
+          y: 15,
+          reqLevel: 9,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 25_000
+        },
+        {
+          id: 'ore_starlight_glacier_1',
+          kind: 'ore_vein',
+          tierId: 'starlight_vein',
+          name: 'Glacial Starlight Vein (Lv.7)',
+          x: 22,
+          y: 4,
+          reqLevel: 7,
+          hp: 5,
+          maxHp: 5,
+          depletedUntil: 0,
+          respawnMs: 26_000
+        },
+        {
+          id: 'essence_glacier_1',
+          kind: 'rune_essence_rock',
+          tierId: 'pure_essence_rock',
+          name: 'Rime Pure Essence Pillar (Lv.6)',
+          x: 22,
+          y: 15,
+          reqLevel: 6,
+          hp: 2,
+          maxHp: 2,
+          depletedUntil: 0,
+          respawnMs: 18_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_glacier_frostpeak',
+          x: 1,
+          y: 10,
+          label: 'Frostpeak Summit (Lv. 81–90)',
+          targetZoneId: 'frostpeak_summit',
+          targetX: 25,
+          targetY: 10,
+          rect: { minX: 0, maxX: 0.9, minY: 8.9, maxY: 11.1 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_glacier_caldera',
+          x: 26,
+          y: 10,
+          label: 'Obsidian Caldera (Lv. 121–132)',
+          targetZoneId: 'obsidian_caldera',
+          targetX: 2,
+          targetY: 10,
+          rect: { minX: 27.1, maxX: 28, minY: 8.9, maxY: 11.1 },
+          edge: 'east',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      // Focused 2-type high-alpine roster (4 melee vs 2 ranged)
+      { templateId: 'rime_knight', x: 8, y: 6 },
+      { templateId: 'rime_knight', x: 19, y: 6 },
+      { templateId: 'rime_knight', x: 9, y: 14 },
+      { templateId: 'rime_knight', x: 20, y: 14 },
+      { templateId: 'glacier_wyrm', x: 14, y: 10 },
+      { templateId: 'glacier_wyrm', x: 22, y: 10 }
+    ]
+  };
+}
+
+function buildCalderaCore(): ZoneBlueprint {
+  const w = 28;
+  const h = 20;
+  const tiles = makeGrid(w, h, 'floor_sanctum', 'wall');
+
+  paintRect(tiles, 1, 9, 22, 11, 'stone');
+  paintRect(tiles, 8, 4, 24, 15, 'floor_crypt');
+  paintRect(tiles, 14, 7, 22, 12, 'stone');
+
+  // Molten lava chasms (rendered as animated magma by caldera biome)
+  paintRect(tiles, 6, 3, 8, 5, 'water');
+  paintRect(tiles, 6, 14, 8, 16, 'water');
+  paintRect(tiles, 23, 3, 25, 5, 'water');
+  paintRect(tiles, 23, 14, 25, 16, 'water');
+
+  tiles[6][12] = 'wall';
+  tiles[13][12] = 'wall';
+  tiles[6][18] = 'lava_crack';
+  tiles[13][18] = 'lava_crack';
+
+  // Open west pass back to Obsidian Caldera
+  tiles[9][0] = 'stone';
+  tiles[10][0] = 'stone';
+
+  return {
+    map: {
+      id: 'caldera_core',
+      name: 'Caldera Core',
+      subtitle: 'Era 7 Volcanic Apex Lair • Lv. 133–140 Ash Sentinels & Infernal Behemoths',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 2,
+      spawnY: 10,
+      tiles,
+      npcs: [],
+      resourceNodes: [
+        {
+          id: 'ore_obsidian_core',
+          kind: 'ore_vein',
+          tierId: 'obsidian_vein',
+          name: 'Obsidian Heart Vein (Lv.11)',
+          x: 4,
+          y: 7,
+          reqLevel: 11,
+          hp: 6,
+          maxHp: 6,
+          depletedUntil: 0,
+          respawnMs: 30_000
+        },
+        {
+          id: 'essence_caldera_core',
+          kind: 'rune_essence_rock',
+          tierId: 'caldera_essence_rock',
+          name: 'Caldera Ley-Monolith (Lv.9)',
+          x: 4,
+          y: 13,
+          reqLevel: 9,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 24_000
+        },
+        {
+          id: 'ore_obsidian_core_2',
+          kind: 'ore_vein',
+          tierId: 'obsidian_vein',
+          name: 'Obsidian Heart Vein (Lv.11)',
+          x: 25,
+          y: 8,
+          reqLevel: 11,
+          hp: 6,
+          maxHp: 6,
+          depletedUntil: 0,
+          respawnMs: 30_000
+        },
+        {
+          id: 'herb_emberbloom_core',
+          kind: 'herb_patch',
+          tierId: 'emberbloom_patch',
+          name: 'Emberbloom Blossom (Lv.10)',
+          x: 25,
+          y: 12,
+          reqLevel: 10,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 26_000
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_core_caldera',
+          x: 1,
+          y: 10,
+          label: 'Obsidian Caldera (Lv. 121–132)',
+          targetZoneId: 'obsidian_caldera',
+          targetX: 25,
+          targetY: 10,
+          rect: { minX: 0, maxX: 0.9, minY: 8.9, maxY: 11.1 },
+          edge: 'west',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      // Focused 2-type volcanic endgame apex (6 melee)
+      { templateId: 'caldera_ash_sentinel', x: 9, y: 6 },
+      { templateId: 'caldera_ash_sentinel', x: 9, y: 14 },
+      { templateId: 'caldera_ash_sentinel', x: 16, y: 6 },
+      { templateId: 'caldera_ash_sentinel', x: 16, y: 14 },
+      { templateId: 'caldera_infernal_behemoth', x: 19, y: 9 },
+      { templateId: 'caldera_infernal_behemoth', x: 22, y: 12 }
+    ]
+  };
+}
+
+function buildTutorialIsland(): ZoneBlueprint {
+  const w = 36;
+  const h = 24;
+  const tiles = makeGrid(w, h, 'grass', 'water');
+
+  // Sunlit coastal island rim: ocean west/north/south, natural mossy cliff east with wide opening into Starfall Grove
+  paintRect(tiles, 1, 1, 34, 2, 'sand');
+  paintRect(tiles, 1, 21, 34, 22, 'sand');
+  paintRect(tiles, 1, 1, 5, 22, 'sand');
+  paintOrganicEllipse(tiles, 4.5, 12.0, 3.6, 5.2, 'sand');
+  for (let y = 0; y < h; y++) tiles[y][w - 1] = 'cliff';
+  for (let y = 10; y <= 13; y++) {
+    tiles[y][w - 1] = 'path';
+    tiles[y][w - 2] = 'path';
+  }
+
+  // Organic winding shore trail from the Dawnrunner shipwreck cove through Starfall Village east to Starfall Grove
+  paintWindingPath(tiles, [
+    [4, 12],
+    [11, 12],
+    [19, 12],
+    [26, 11],
+    [34, 12]
+  ], 2, 'path');
+  paintRect(tiles, 34, 10, 35, 13, 'path');
+
+  // Starfall Village Welcome Plaza around Elder Lyra + Starfall Watchhouse cottage (10..12, 7..8)
+  paintOrganicEllipse(tiles, 11.5, 12.0, 3.3, 2.5, 'stone');
+  paintRect(tiles, 9, 10, 14, 14, 'stone');
+  paintRect(tiles, 10, 7, 12, 8, 'wall');
+
+  // North Cobblestone Sparring Yard & entry lane
+  paintRect(tiles, 16, 4, 29, 9, 'stone');
+  paintRect(tiles, 21, 9, 23, 11, 'path');
+
+  // South Tidepool Cove (curved sandy beach combat ground with organic tidepool!)
+  paintRect(tiles, 14, 16, 31, 21, 'sand');
+  paintOrganicEllipse(tiles, 22.5, 18.5, 9.2, 3.2, 'sand');
+  paintRect(tiles, 19, 14, 21, 16, 'path');
+  paintOrganicEllipse(tiles, 27.5, 19.0, 2.3, 1.5, 'water');
+
+  return {
+    map: {
+      id: TUTORIAL_ISLAND_ZONE_ID,
+      name: 'Starfall Landing',
+      subtitle: 'Starfall Isle (1/4) • Dawnrunner Wreck, Starfall Watchhouse & Sparring Yard',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 4,
+      spawnY: 12,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_tutorial_guide',
+          name: 'Elder Lyra',
+          role: 'healer',
+          x: 11,
+          y: 11,
+          sprite: 'npc_pq',
+          dialogue:
+            'Thank the stars someone walked off that reef! Follow the island trail from our watchhouse to the harbor to refit yourself with proper bronze before catching Harbormaster Voss’s sloop to Valenhold Haven.'
+        },
+        {
+          id: 'npc_tut_captain',
+          name: 'Captain Garrick',
+          role: 'job_instructor',
+          x: 18,
+          y: 8,
+          sprite: 'npc_instructor_knight',
+          dialogue:
+            'Stand tall, recruit! Grab your weapon, test your swing on the straw dummies, practice your Step dodge, and clear a few Tidepool Slimes and Sand Crabs down on the southern beach.'
+        }
+      ],
+      resourceNodes: [
+        makeTreeNode('tut_landing_oak_1', 'oak_tree', 8, 4, 'Sunlit Oak (Lv.1)'),
+        makeTreeNode('tut_landing_oak_2', 'oak_tree', 14, 4, 'Sunlit Oak (Lv.1)'),
+        makeTreeNode('tut_landing_oak_3', 'oak_tree', 32, 6, 'Sunlit Oak (Lv.1)'),
+        makeTreeNode('tut_landing_oak_4', 'oak_tree', 32, 18, 'Sunlit Oak (Lv.1)')
+      ],
+      portals: [
+        {
+          id: 'portal_tut_landing_to_grove',
+          x: 34,
+          y: 12,
+          label: 'Starfall Grove (Skilling)',
+          targetZoneId: TUTORIAL_GROVE_ZONE_ID,
+          targetX: 2,
+          targetY: 12,
+          rect: { minX: 34.4, maxX: 36, minY: 10.1, maxY: 13.9 },
+          edge: 'east',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      { templateId: 'tutorial_dummy', x: 22, y: 5 },
+      { templateId: 'tutorial_dummy', x: 25, y: 5 },
+      { templateId: 'tutorial_dummy', x: 27, y: 7 },
+      { templateId: 'tutorial_slime', x: 17, y: 18 },
+      { templateId: 'tutorial_slime', x: 21, y: 19 },
+      { templateId: 'tutorial_slime', x: 24, y: 17 },
+      { templateId: 'tutorial_crab', x: 16, y: 20 },
+      { templateId: 'tutorial_crab', x: 23, y: 20 },
+      { templateId: 'tutorial_crab', x: 30, y: 17 }
+    ]
+  };
+}
+
+function buildTutorialGrove(): ZoneBlueprint {
+  const w = 36;
+  const h = 24;
+  // Natural mossy coastal cliffs framing Starfall Grove instead of artificial brick walls
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+
+  // Open west road (Starfall Landing) & east road (Starfall Ruin Glade)
+  paintWindingPath(tiles, [
+    [0, 12],
+    [9, 11],
+    [18, 12],
+    [27, 11],
+    [35, 12]
+  ], 2, 'path');
+  for (let y = 10; y <= 13; y++) {
+    tiles[y][0] = 'path';
+    tiles[y][w - 1] = 'path';
+  }
+
+  // Waterfall-Fed South-West Turquoise Fishing Pond, Pier & Brick Hearthside Kitchen
+  paintOrganicEllipse(tiles, 9.5, 18.5, 4.4, 2.7, 'water');
+  paintRect(tiles, 7, 16, 13, 20, 'water');
+  // Mossy rock cliff directly north of pond water -> triggers live animated waterfall!
+  tiles[15][8] = 'cliff';
+  tiles[15][9] = 'cliff';
+  paintRect(tiles, 12, 17, 15, 19, 'bridge');
+  paintRect(tiles, 14, 13, 16, 17, 'path');
+  paintOrganicEllipse(tiles, 20.5, 18.0, 3.2, 2.4, 'stone');
+  paintRect(tiles, 18, 16, 23, 20, 'stone');
+  paintRect(tiles, 16, 17, 18, 18, 'path');
+
+  // Carved North-East Copper Bluff Cliff Quarry & Training Foundry Terrace
+  paintRect(tiles, 16, 3, 31, 8, 'stone');
+  paintRect(tiles, 16, 2, 31, 2, 'cliff');
+  tiles[3][15] = 'cliff';
+  tiles[4][15] = 'cliff';
+  tiles[3][32] = 'cliff';
+  tiles[4][32] = 'cliff';
+  paintRect(tiles, 19, 8, 21, 11, 'path');
+
+  return {
+    map: {
+      id: TUTORIAL_GROVE_ZONE_ID,
+      name: 'Starfall Grove',
+      subtitle: 'Starfall Isle (2/4) • Waterfall Pond, Hearthside Kitchen & Copper Bluff Quarry',
+      width: w,
+      height: h,
+      isSafeZone: true,
+      spawnX: 2,
+      spawnY: 12,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_tut_pip',
+          name: 'Pip the Camp Cook',
+          role: 'skilling_vendor',
+          x: 16,
+          y: 16,
+          sprite: 'npc_angler',
+          dialogue:
+            'Smell that sea-breeze hearth? Grab my loaned Starfall Net and Hatchet onto your Tool Belt, haul fresh fish off the pier, chop some oak fuel, and grill a hot meal at the brick kitchen!'
+        },
+        {
+          id: 'npc_tut_smith',
+          name: 'Apprentice Bramwell',
+          role: 'miner',
+          x: 19,
+          y: 7,
+          sprite: 'npc_miner',
+          dialogue:
+            'Welcome up to Copper Bluff! Take my loaned Pickaxe, crack open six copper seams, pour Bronze Bars, and forge your first real Bronze weapon right at my quarry forge!'
+        }
+      ],
+      resourceNodes: [
+        // Fishing Net Shoals right beside the wooden pond pier
+        {
+          id: 'tut_fish_net_1',
+          kind: 'fishing_spot',
+          tierId: 'net_fish',
+          name: 'Starfall Net Shoal (Lv.1 • Net)',
+          x: 11,
+          y: 17,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'tut_fish_net_2',
+          kind: 'fishing_spot',
+          tierId: 'net_fish',
+          name: 'Starfall Net Shoal (Lv.1 • Net)',
+          x: 11,
+          y: 19,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'tut_fish_net_3',
+          kind: 'fishing_spot',
+          tierId: 'net_fish',
+          name: 'Shallow Reed Shoal (Lv.1 • Net)',
+          x: 13,
+          y: 16,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        // Hearthside Brick Cooking Kitchen (Tier 2 — showcases full prep & cooking animation!)
+        {
+          id: 'campfire_tutorial_grove',
+          kind: 'campfire',
+          tierId: 'campfire_t2',
+          name: 'Starfall Hearthside Kitchen (Tier 2)',
+          x: 20,
+          y: 18,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        // Choppable Oak Trees
+        makeTreeNode('tut_grove_oak_1', 'oak_tree', 5, 5, 'Grove Oak (Lv.1)'),
+        makeTreeNode('tut_grove_oak_2', 'oak_tree', 8, 7, 'Grove Oak (Lv.1)'),
+        makeTreeNode('tut_grove_oak_3', 'oak_tree', 11, 4, 'Grove Oak (Lv.1)'),
+        makeTreeNode('tut_grove_oak_4', 'oak_tree', 26, 17, 'Hearth Oak (Lv.1)'),
+        makeTreeNode('tut_grove_oak_5', 'oak_tree', 30, 16, 'Hearth Oak (Lv.1)'),
+        makeTreeNode('tut_grove_oak_6', 'oak_tree', 29, 20, 'Hearth Oak (Lv.1)'),
+        // Copper Ore Veins & Outdoor Quarry Forge (smelts Bronze Bars + forges Starfall Bronze Weapons & Pioneer Armor!)
+        {
+          id: 'tut_copper_1',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Copper Ore Vein (Lv.1)',
+          x: 17,
+          y: 4,
+          reqLevel: 1,
+          hp: 2,
+          maxHp: 2,
+          depletedUntil: 0,
+          respawnMs: 8_000
+        },
+        {
+          id: 'tut_copper_2',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Copper Ore Vein (Lv.1)',
+          x: 21,
+          y: 3,
+          reqLevel: 1,
+          hp: 2,
+          maxHp: 2,
+          depletedUntil: 0,
+          respawnMs: 8_000
+        },
+        {
+          id: 'tut_copper_3',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Copper Ore Vein (Lv.1)',
+          x: 29,
+          y: 4,
+          reqLevel: 1,
+          hp: 2,
+          maxHp: 2,
+          depletedUntil: 0,
+          respawnMs: 8_000
+        },
+        {
+          id: 'tut_copper_4',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Copper Ore Vein (Lv.1)',
+          x: 30,
+          y: 7,
+          reqLevel: 1,
+          hp: 2,
+          maxHp: 2,
+          depletedUntil: 0,
+          respawnMs: 8_000
+        },
+        {
+          id: 'tut_copper_5',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Copper Ore Vein (Lv.1)',
+          x: 24,
+          y: 3,
+          reqLevel: 1,
+          hp: 2,
+          maxHp: 2,
+          depletedUntil: 0,
+          respawnMs: 8_000
+        },
+        {
+          id: 'tut_copper_6',
+          kind: 'ore_vein',
+          tierId: 'copper_vein',
+          name: 'Copper Ore Vein (Lv.1)',
+          x: 27,
+          y: 7,
+          reqLevel: 1,
+          hp: 2,
+          maxHp: 2,
+          depletedUntil: 0,
+          respawnMs: 8_000
+        },
+        {
+          id: 'anvil_tutorial_grove',
+          kind: 'anvil',
+          tierId: 'anvil_t2',
+          name: 'Starfall Quarry Forge & Anvil',
+          x: 25,
+          y: 5,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        }
+      ],
+      portals: [
+        {
+          id: 'portal_tut_grove_to_landing',
+          x: 1,
+          y: 12,
+          label: 'Starfall Landing',
+          targetZoneId: TUTORIAL_ISLAND_ZONE_ID,
+          targetX: 33,
+          targetY: 12,
+          rect: { minX: 0, maxX: 1.6, minY: 10.1, maxY: 13.9 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_tut_grove_to_ruins',
+          x: 34,
+          y: 12,
+          label: 'Starfall Ruin Glade',
+          targetZoneId: TUTORIAL_RUINS_ZONE_ID,
+          targetX: 2,
+          targetY: 11,
+          rect: { minX: 34.4, maxX: 36, minY: 10.1, maxY: 13.9 },
+          edge: 'east',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: []
+  };
+}
+
+function buildTutorialRuins(): ZoneBlueprint {
+  const w = 34;
+  const h = 22;
+  // Natural mossy glade cliffs encircling Starfall Ruin Glade
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+
+  // Organic winding path from Starfall Grove (W) to Starfall Harbor (E)
+  paintWindingPath(tiles, [
+    [0, 11],
+    [9, 10],
+    [16, 11],
+    [25, 10],
+    [33, 11]
+  ], 2, 'path');
+  for (let y = 9; y <= 12; y++) {
+    tiles[y][0] = 'path';
+    tiles[y][w - 1] = 'path';
+  }
+
+  // South Sunlit Arcane Stone Sanctuary (Cauldron + Runic Altar)
+  paintOrganicEllipse(tiles, 16.0, 16.5, 8.6, 3.0, 'stone');
+  paintRect(tiles, 8, 14, 24, 19, 'stone');
+  paintRect(tiles, 15, 12, 17, 14, 'path');
+
+  // North Ancient Mossy Ruins Yard (Lv.2 Wild Training Field)
+  paintOrganicEllipse(tiles, 16.5, 5.5, 5.4, 2.3, 'stone');
+  paintRect(tiles, 12, 4, 21, 7, 'stone');
+  paintRect(tiles, 15, 7, 17, 10, 'path');
+
+  return {
+    map: {
+      id: TUTORIAL_RUINS_ZONE_ID,
+      name: 'Starfall Ruin Glade',
+      subtitle: 'Starfall Isle (3/4) • Herbs, Alchemy, Runes & Ancient Arches (Lv. 2)',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 2,
+      spawnY: 11,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_tut_mystic',
+          name: 'Mystic Talia',
+          role: 'apothecary',
+          x: 16,
+          y: 15,
+          sprite: 'npc_zahra',
+          dialogue:
+            'Peace upon your path! Forage Sunleaf Herbs for my alchemy cauldron, chip Rune Essence for the Runic Altar, and test your buffs against the Beetles and Moss Wisps roaming the northern ruins.'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'tut_cauldron_1',
+          kind: 'cauldron',
+          tierId: 'cauldron',
+          name: 'Starfall Alchemy Cauldron',
+          x: 12,
+          y: 16,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'tut_altar_1',
+          kind: 'rune_altar',
+          tierId: 'rune_altar',
+          name: 'Starfall Runic Altar',
+          x: 20,
+          y: 16,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        {
+          id: 'tut_herb_1',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Sunleaf Herb Patch (Lv.1)',
+          x: 6,
+          y: 15,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 7_000
+        },
+        {
+          id: 'tut_herb_2',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Sunleaf Herb Patch (Lv.1)',
+          x: 7,
+          y: 18,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 7_000
+        },
+        {
+          id: 'tut_herb_3',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Sunleaf Herb Patch (Lv.1)',
+          x: 26,
+          y: 15,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 7_000
+        },
+        {
+          id: 'tut_herb_4',
+          kind: 'herb_patch',
+          tierId: 'sunleaf_patch',
+          name: 'Sunleaf Herb Patch (Lv.1)',
+          x: 27,
+          y: 18,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 7_000
+        },
+        {
+          id: 'tut_essence_1',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Starfall Rune Monolith (Lv.1)',
+          x: 11,
+          y: 19,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 7_000
+        },
+        {
+          id: 'tut_essence_2',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Starfall Rune Monolith (Lv.1)',
+          x: 16,
+          y: 19,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 7_000
+        },
+        {
+          id: 'tut_essence_3',
+          kind: 'rune_essence_rock',
+          tierId: 'rune_essence_rock',
+          name: 'Starfall Rune Monolith (Lv.1)',
+          x: 22,
+          y: 19,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 7_000
+        },
+        makeTreeNode('tut_ruins_oak_1', 'oak_tree', 4, 4, 'Ruin Glade Oak (Lv.1)'),
+        makeTreeNode('tut_ruins_oak_2', 'oak_tree', 29, 4, 'Ruin Glade Oak (Lv.1)')
+      ],
+      portals: [
+        {
+          id: 'portal_tut_ruins_to_grove',
+          x: 1,
+          y: 11,
+          label: 'Starfall Grove',
+          targetZoneId: TUTORIAL_GROVE_ZONE_ID,
+          targetX: 33,
+          targetY: 12,
+          rect: { minX: 0, maxX: 1.6, minY: 9.1, maxY: 12.9 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_tut_ruins_to_harbor',
+          x: 32,
+          y: 11,
+          label: 'Starfall Harbor',
+          targetZoneId: TUTORIAL_HARBOR_ZONE_ID,
+          targetX: 2,
+          targetY: 13,
+          rect: { minX: 32.4, maxX: 34, minY: 9.1, maxY: 12.9 },
+          edge: 'east',
+          style: 'path'
+        }
+      ]
+    },
+    spawns: [
+      { templateId: 'tutorial_beetle', x: 9, y: 5 },
+      { templateId: 'tutorial_beetle', x: 14, y: 4 },
+      { templateId: 'tutorial_beetle', x: 22, y: 5 },
+      { templateId: 'tutorial_beetle', x: 26, y: 6 },
+      { templateId: 'tutorial_wisp', x: 12, y: 7 },
+      { templateId: 'tutorial_wisp', x: 18, y: 5 },
+      { templateId: 'tutorial_wisp', x: 24, y: 4 }
+    ]
+  };
+}
+
+function buildTutorialHarbor(): ZoneBlueprint {
+  const w = 36;
+  const h = 24;
+  // Natural coastal cliffs along the landward edge opening into the Sapphire Strait
+  const tiles = makeGrid(w, h, 'grass', 'cliff');
+
+  // West road from Starfall Ruin Glade
+  paintWindingPath(tiles, [
+    [0, 13],
+    [8, 12],
+    [16, 13],
+    [25, 13]
+  ], 2, 'path');
+  for (let y = 11; y <= 14; y++) {
+    tiles[y][0] = 'path';
+  }
+  // Open Ocean along the entire east coast, north-east bay & south sea
+  paintRect(tiles, 27, 0, 35, 23, 'water');
+  paintRect(tiles, 1, 22, 27, 23, 'water');
+  paintRect(tiles, 25, 1, 26, 21, 'sand');
+  paintRect(tiles, 1, 21, 26, 21, 'sand');
+
+  // Main Harbor Cobblestone Square + Voss's Coastal Boathouse (22..24, 8..9)
+  paintRect(tiles, 15, 11, 24, 16, 'stone');
+  paintRect(tiles, 22, 8, 24, 9, 'wall');
+
+  // North Pinch Cove curved golden beach arena (King Pinch Lv.4 Mini-Boss!)
+  paintOrganicEllipse(tiles, 13.5, 5.5, 7.6, 3.1, 'sand');
+  paintRect(tiles, 7, 3, 20, 8, 'sand');
+  paintRect(tiles, 12, 8, 15, 12, 'path');
+
+  // Grand East Harbor Pier (x=27..30) + Moored Valenhold Sailboat Deck (x=31..33)
+  paintRect(tiles, 27, 12, 33, 14, 'bridge');
+
+  return {
+    map: {
+      id: TUTORIAL_HARBOR_ZONE_ID,
+      name: 'Starfall Harbor',
+      subtitle: 'Starfall Isle (4/4) • Pinch Cove Trial, Harbor Boathouse & Valenhold Pier',
+      width: w,
+      height: h,
+      isSafeZone: false,
+      spawnX: 2,
+      spawnY: 13,
+      tiles,
+      npcs: [
+        {
+          id: 'npc_tut_harbormaster',
+          name: 'Harbormaster Voss',
+          role: 'healer',
+          x: 21,
+          y: 12,
+          sprite: 'npc_pq',
+          dialogue:
+            'Ahoy, adventurer! The Valenhold Sailboat sits moored right down the pier — chart Valenhold on your World Map and topple King Pinch up in Pinch Cove to earn your Passage Charter!'
+        }
+      ],
+      resourceNodes: [
+        {
+          id: 'campfire_tutorial_harbor',
+          kind: 'campfire',
+          tierId: 'campfire',
+          name: 'Harbor Watch Campfire',
+          x: 16,
+          y: 15,
+          reqLevel: 1,
+          hp: 1,
+          maxHp: 1,
+          depletedUntil: 0,
+          respawnMs: 0
+        },
+        makeTreeNode('tut_harbor_oak_1', 'oak_tree', 5, 18, 'Coastal Oak (Lv.1)'),
+        makeTreeNode('tut_harbor_oak_2', 'oak_tree', 9, 19, 'Coastal Oak (Lv.1)')
+      ],
+      portals: [
+        {
+          id: 'portal_tut_harbor_to_ruins',
+          x: 1,
+          y: 13,
+          label: 'Starfall Ruin Glade',
+          targetZoneId: TUTORIAL_RUINS_ZONE_ID,
+          targetX: 31,
+          targetY: 11,
+          rect: { minX: 0, maxX: 1.6, minY: 11.1, maxY: 14.9 },
+          edge: 'west',
+          style: 'path'
+        },
+        {
+          id: 'portal_tutorial_to_valenhold',
+          x: 31,
+          y: 13,
+          label: 'Valenhold Sailboat',
+          targetZoneId: 'valenhold',
+          targetX: VALENHOLD_HARBOR_SPAWN.x,
+          targetY: VALENHOLD_HARBOR_SPAWN.y,
+          rect: { minX: 30.8, maxX: 33.8, minY: 11.8, maxY: 14.8 },
+          edge: 'east',
+          style: 'boat'
+        }
+      ]
+    },
+    spawns: [
+      { templateId: 'tutorial_crab_boss', x: 14, y: 5 },
+      { templateId: 'tutorial_crab', x: 8, y: 4 },
+      { templateId: 'tutorial_crab', x: 19, y: 4 }
+    ]
+  };
+}
+
+function makeInteriorRoom(
+  id: string,
+  name: string,
+  subtitle: string,
+  w: number,
+  h: number,
+  floorTile: TileType,
+  exitX: number,
+  exitY: number,
+  customize?: (tiles: TileType[][]) => void,
+  npcs: ZoneMapData['npcs'] = [],
+  resourceNodes: ZoneMapData['resourceNodes'] = [],
+  exitTarget?: { zoneId: string; label: string }
+): ZoneBlueprint {
+  const tiles = makeGrid(w, h, floorTile, 'wall');
+  const doorLeft = Math.floor(w / 2) - 1;
+  const doorRight = doorLeft + 1;
+  // Cut open south exit doorway + plush entry carpet runner
+  tiles[h - 1][doorLeft] = 'bridge';
+  tiles[h - 1][doorRight] = 'bridge';
+  paintRect(tiles, doorLeft, Math.max(3, h - 5), doorRight, h - 2, 'bridge');
+  customize?.(tiles);
+  return {
+    map: {
+      id,
+      name,
+      subtitle,
+      width: w,
+      height: h,
+      isSafeZone: true,
+      isInterior: true,
+      spawnX: doorLeft + 0.5,
+      spawnY: h - 3,
+      tiles,
+      npcs,
+      resourceNodes,
+      portals: [
+        {
+          id: `portal_exit_${id}`,
+          x: doorLeft,
+          y: h - 2,
+          label: exitTarget?.label ?? 'Exit to Valenhold Haven',
+          targetZoneId: exitTarget?.zoneId ?? 'valenhold',
+          targetX: exitX,
+          targetY: exitY,
+          rect: { minX: doorLeft - 0.1, maxX: doorRight + 1.1, minY: h - 0.9, maxY: h },
+          edge: 'south',
+          style: 'door'
+        }
+      ]
+    },
+    spawns: []
+  };
+}
+
+function buildMirrorlakeBoathouseInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'mirrorlake_boathouse',
+    "Barnaby's Boathouse",
+    'Lakeside Tackle Cabin • Weathered Nets, Spare Rods & Cold Silt Bench',
+    16,
+    12,
+    'path',
+    25,
+    8,
+    (tiles) => {
+      // Cedar plank central jetty runner + stone hearth apron + indoor shallow skiff slip along west wall
+      paintRect(tiles, 7, 3, 8, 10, 'bridge');
+      paintRect(tiles, 6, 3, 9, 4, 'stone');
+      paintRect(tiles, 2, 6, 4, 8, 'water');
+    },
+    [
+      {
+        id: 'npc_finn_boathouse',
+        name: 'Dockhand Finn',
+        role: 'skilling_vendor',
+        x: 8,
+        y: 4,
+        sprite: 'npc_pet_keeper',
+        dialogue:
+          "Mind the wet planks! I'm Finn—I mend Barnaby's nets, keep the spare rods waxed, and watch the Mirrorlake shoals."
+      }
+    ],
+    [],
+    { zoneId: 'mirrorlake', label: 'Exit to Mirrorlake Shores' }
+  );
+}
+
+function buildValenholdBankInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_bank',
+    'Valenhold Royal Bank',
+    'Safe Vault • Speak with Vaultkeeper Cedric to Store & Withdraw Items',
+    16,
+    12,
+    'stone',
+    9,
+    13,
+    (tiles) => {
+      // Grand crimson royal runner from south doorway right up to Cedric's teller counter
+      paintRect(tiles, 7, 5, 8, 10, 'bridge');
+      // Solid mahogany teller flank wings (leaving open central teller window at x=7..8 so heroes walk right up!)
+      paintRect(tiles, 4, 5, 6, 5, 'wall');
+      paintRect(tiles, 9, 5, 11, 5, 'wall');
+    },
+    [
+      {
+        id: 'npc_banker',
+        name: 'Vaultkeeper Cedric',
+        role: 'banker',
+        x: 8,
+        y: 4,
+        sprite: 'npc_banker',
+        dialogue:
+          'Welcome inside the Valenhold Royal Bank! Store up to 60 stacks of gear, fish, timber, and scrolls safely in your vault.'
+      }
+    ]
+  );
+}
+
+function buildValenholdForgeInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_forge',
+    "Orin's Grand Smithy & Foundry",
+    'Indoor Master Foundry • Roaring Furnace, Bellows, Grindstone, Horned Anvil & Gear Enhancing',
+    20,
+    14,
+    'stone',
+    14,
+    7,
+    (tiles) => {
+      // Bright cobbled smithy floor with warm brick hearth hearthstone & ember channels (no pitch-black crypt tiles!)
+      paintRect(tiles, 7, 2, 16, 8, 'stone');
+      paintRect(tiles, 10, 2, 14, 3, 'floor_crypt');
+      // Warm timber consultation & enhancement deck beside Orin the Forgemaster
+      paintRect(tiles, 3, 3, 6, 7, 'path');
+      // Timber carpet runner from entrance doorway up into the Foundry Hall
+      paintRect(tiles, 9, 8, 10, 12, 'bridge');
+      // Recessed glowing molten ember channels flanking the north forge wall
+      tiles[2][3] = 'lava_crack';
+      tiles[2][9] = 'lava_crack';
+      tiles[2][15] = 'lava_crack';
+      tiles[2][17] = 'lava_crack';
+    },
+    [
+      {
+        id: 'npc_blacksmith',
+        name: 'Orin the Forgemaster',
+        role: 'blacksmith',
+        x: 5,
+        y: 5,
+        sprite: 'npc_blacksmith',
+        dialogue:
+          'Welcome to my Grand Smithy & Master Foundry! Smelt ores, forge blades & plate armor across my full workshop floor, or speak with me to enhance gear up to +10.'
+      }
+    ],
+    [
+      {
+        id: 'anvil_valenhold_forge',
+        kind: 'anvil',
+        tierId: 'foundry_t3',
+        name: "Orin's Master Foundry",
+        x: 12,
+        y: 4,
+        reqLevel: 1,
+        hp: 1,
+        maxHp: 1,
+        depletedUntil: 0,
+        respawnMs: 0
+      }
+    ]
+  );
+}
+
+function buildValenholdPetSanctuaryInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_pet_sanctuary',
+    'Valenhold Pet Sanctuary',
+    'Companion Lodge & Royal Stables • Speak with Keeper Willow for Pets & Mounts',
+    16,
+    12,
+    'path',
+    6,
+    22,
+    (tiles) => {
+      // Sunlit grassy companion playpens flanking a warm timber runner to Keeper Willow
+      paintRect(tiles, 2, 3, 4, 8, 'grass');
+      paintRect(tiles, 11, 3, 13, 8, 'grass');
+      paintRect(tiles, 7, 5, 8, 10, 'bridge');
+    },
+    [
+      {
+        id: 'npc_pet_keeper',
+        name: 'Keeper Willow (Pet Sanctuary)',
+        role: 'pet_keeper',
+        x: 8,
+        y: 4,
+        sprite: 'npc_pet_keeper',
+        dialogue:
+          'Welcome to the Valenhold Pet Sanctuary! Adopt loyal Follower Pets, configure Auto-Loot & Auto-Feed, or choose your steed from the Royal Stables.'
+      }
+    ]
+  );
+}
+
+function buildValenholdLibraryInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_library',
+    'Valenhold Grand Library',
+    'Archives of Lutik • Speak with Archivist Aldous for Monster Bestiary & Drop Rates',
+    16,
+    12,
+    'stone',
+    29,
+    29,
+    (tiles) => {
+      // Royal scholar runner leading north to Archivist Aldous's illuminated codex lectern
+      paintRect(tiles, 7, 5, 8, 10, 'bridge');
+      paintRect(tiles, 5, 3, 10, 4, 'path');
+    },
+    [
+      {
+        id: 'npc_librarian',
+        name: 'Archivist Aldous (Grand Librarian)',
+        role: 'librarian',
+        x: 8,
+        y: 4,
+        sprite: 'npc_librarian',
+        dialogue:
+          'Step quietly, scholar! Consult my illuminated Monster Bestiary & Drop Rate Codex to study enemy loot tables, rarities, and species mastery bonuses.'
+      }
+    ]
+  );
+}
+
+function buildValenholdHallInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_hall',
+    "Valenhold Adventurers' Hall & Tavern Kitchen",
+    'Indoor Grand Tavern Kitchen (Tier 3) • Multi-Station Culinary Wing & Banquet Hall',
+    16,
+    12,
+    'path',
+    21,
+    6,
+    (tiles) => {
+      // Expansive indoor tiled kitchen wing across north half (x=3..12, y=2..5) + plush tavern runner below
+      paintRect(tiles, 3, 2, 12, 5, 'stone');
+      paintRect(tiles, 6, 6, 9, 9, 'bridge');
+    },
+    [],
+    [
+      {
+        id: 'kitchen_valenhold_tavern',
+        kind: 'campfire',
+        tierId: 'kitchen_t3',
+        name: 'Grand Tavern Kitchen (Tier 3)',
+        x: 7,
+        y: 3,
+        reqLevel: 1,
+        hp: 1,
+        maxHp: 1,
+        depletedUntil: 0,
+        respawnMs: 0
+      }
+    ]
+  );
+}
+
+function buildValenholdSanctuaryInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_sanctuary',
+    'Sanctuary Apothecary',
+    'Peaceful Healing Hall • Restoration Basin & Herbs',
+    14,
+    11,
+    'stone',
+    29,
+    7,
+    (tiles) => {
+      tiles[4][6] = 'fountain';
+      tiles[4][7] = 'fountain';
+    }
+  );
+}
+
+function buildValenholdShopInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_shop',
+    "Bram's Provisioner Store",
+    'General Store Interior • Potions, Scrolls & Adventuring Supplies',
+    14,
+    11,
+    'path',
+    28,
+    22
+  );
+}
+
+function buildValenholdSalonInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_salon',
+    "Mira's Royal Boutique",
+    'Royal Salon Interior • Haircuts, Cloak Dyes & Heraldic Titles',
+    14,
+    11,
+    'path',
+    14,
+    24,
+    (tiles) => {
+      paintRect(tiles, 5, 4, 8, 8, 'bridge');
+    }
+  );
+}
+
+function buildValenholdWizardTowerInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_wizard_tower',
+    "Archmage's Arcane Tower",
+    'Magical Tower Sanctum • Speak with Archmage Selene for Wizard Mastery',
+    14,
+    12,
+    'floor_sanctum',
+    38,
+    6,
+    (tiles) => {
+      // Starlit stone dais & arcane aisle leading straight up to Archmage Selene
+      paintRect(tiles, 5, 3, 8, 6, 'stone');
+      paintRect(tiles, 6, 7, 7, 10, 'bridge');
+    },
+    [
+      {
+        id: 'npc_instructor_wizard',
+        name: 'Archmage Selene (Wizard Master)',
+        role: 'job_instructor',
+        x: 7,
+        y: 4,
+        sprite: 'npc_instructor_wizard',
+        dialogue:
+          'Welcome to my Arcane Tower! Train to Level 10 for 1st Job Wizard, then master Fire or Ice at Level 30!'
+      }
+    ]
+  );
+}
+
+function buildValenholdKnightFortressInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_knight_fortress',
+    "Knight's Fortress",
+    'Valenhold Bastion Keep • Speak with Sir Gareth for Knight Mastery',
+    16,
+    12,
+    'stone',
+    35.5,
+    22,
+    (tiles) => {
+      // Crimson-and-gold martial runner down the stone keep hall + flanking fortified pillars
+      paintRect(tiles, 7, 4, 8, 10, 'bridge');
+      tiles[3][3] = 'wall';
+      tiles[3][12] = 'wall';
+      tiles[8][3] = 'wall';
+      tiles[8][12] = 'wall';
+    },
+    [
+      {
+        id: 'npc_instructor_knight',
+        name: 'Sir Gareth (Knight Master)',
+        role: 'job_instructor',
+        x: 8,
+        y: 4,
+        sprite: 'npc_instructor_knight',
+        dialogue:
+          'Welcome inside the Fortress, initiate! Reach Level 10 to advance from Beginner to 1st Job Knight, and Level 30 for Paladin or Berserker!'
+      }
+    ]
+  );
+}
+
+function buildValenholdArcheryTowerInterior(): ZoneBlueprint {
+  return makeInteriorRoom(
+    'valenhold_archery_tower',
+    "Ranger's Archery Tower",
+    'Watchtower Range • Speak with Huntmaster Cael for Bowman Mastery',
+    14,
+    12,
+    'path',
+    39,
+    28,
+    (tiles) => {
+      // Stone archery firing line & timber runner up to Huntmaster Cael
+      paintRect(tiles, 3, 2, 10, 4, 'stone');
+      paintRect(tiles, 6, 5, 7, 10, 'bridge');
+    },
+    [
+      {
+        id: 'npc_instructor_ranger',
+        name: 'Huntmaster Cael (Bowman Master)',
+        role: 'job_instructor',
+        x: 7,
+        y: 4,
+        sprite: 'npc_instructor_ranger',
+        dialogue:
+          'Welcome to the Archery Tower! Trade your slingshot for true ashwood at Level 10 1st Job Bowman, and claim Marksman or Shadow Warden at Level 30!'
+      }
+    ]
+  );
+}
+
+function makeMicroLairRoom(opts: {
+  id: string;
+  name: string;
+  subtitle: string;
+  w: number;
+  h: number;
+  floorTile: TileType;
+  exitFloorTile?: TileType;
+  parentZoneId: string;
+  parentLabel: string;
+  exitX: number;
+  exitY: number;
+  customize?: (tiles: TileType[][]) => void;
+  resourceNodes?: ZoneMapData['resourceNodes'];
+  spawns: MonsterSpawnPoint[];
+}): ZoneBlueprint {
+  const { id, name, subtitle, w, h, floorTile, parentZoneId, parentLabel, exitX, exitY, customize, spawns } = opts;
+  const exitTile = opts.exitFloorTile ?? 'path';
+  const tiles = makeGrid(w, h, floorTile, 'wall');
+  const doorLeft = Math.floor(w / 2) - 1;
+  const doorRight = doorLeft + 1;
+  // Open south exit mouth + entry approach
+  tiles[h - 1][doorLeft] = exitTile;
+  tiles[h - 1][doorRight] = exitTile;
+  paintRect(tiles, doorLeft, h - 4, doorRight, h - 2, exitTile);
+  customize?.(tiles);
+  return {
+    map: {
+      id,
+      name,
+      subtitle,
+      width: w,
+      height: h,
+      isSafeZone: false,
+      isInterior: true,
+      spawnX: doorLeft,
+      spawnY: h - 4,
+      tiles,
+      npcs: [],
+      resourceNodes: opts.resourceNodes ?? [],
+      portals: [
+        {
+          id: `portal_exit_${id}`,
+          x: doorLeft,
+          y: h - 2,
+          label: `Exit to ${parentLabel}`,
+          targetZoneId: parentZoneId,
+          targetX: exitX,
+          targetY: exitY,
+          rect: { minX: doorLeft - 0.1, maxX: doorRight + 1.1, minY: h - 0.9, maxY: h },
+          edge: 'south',
+          style: 'lair'
+        }
+      ]
+    },
+    spawns
+  };
+}
+
+function buildLairSlimeCrack(): ZoneBlueprint {
+  return makeMicroLairRoom({
+    id: 'lair_slime_crack',
+    name: 'Slime Crack',
+    subtitle: 'Hidden Cave Pocket • Lv. 2–5 Emerald & Crystal Slimes',
+    w: 22,
+    h: 16,
+    floorTile: 'stone',
+    exitFloorTile: 'path',
+    parentZoneId: 'meadows',
+    parentLabel: 'Whispering Meadows',
+    exitX: 12.5,
+    exitY: 27.6,
+    customize: (tiles) => {
+      // Damp earthen ring winding between shimmering emerald seep pools
+      paintRect(tiles, 5, 5, 16, 11, 'path');
+      paintRect(tiles, 8, 6, 13, 9, 'stone');
+      paintRect(tiles, 2, 2, 4, 4, 'water');
+      paintRect(tiles, 17, 2, 19, 4, 'water');
+      // Stalagmite cave outcrops
+      tiles[7][6] = 'wall';
+      tiles[7][15] = 'wall';
+    },
+    resourceNodes: [
+      {
+        id: 'herb_slime_crack_sunleaf',
+        kind: 'herb_patch',
+        tierId: 'sunleaf_patch',
+        name: 'Slime-Dew Sunleaf (Lv.1)',
+        x: 16,
+        y: 11,
+        reqLevel: 1,
+        hp: 1,
+        maxHp: 1,
+        depletedUntil: 0,
+        respawnMs: 16_000
+      }
+    ],
+    spawns: [
+      { templateId: 'emerald_slime', x: 5, y: 9 },
+      { templateId: 'emerald_slime', x: 16, y: 8 },
+      { templateId: 'emerald_slime', x: 7, y: 5 },
+      { templateId: 'emerald_slime', x: 14, y: 5 },
+      { templateId: 'emerald_slime', x: 11, y: 8 },
+      { templateId: 'crystal_slime', x: 11, y: 3 }
+    ]
+  });
+}
+
+function buildLairMillCellar(): ZoneBlueprint {
+  return makeMicroLairRoom({
+    id: 'lair_mill_cellar',
+    name: 'Old Mill Cellar',
+    subtitle: 'Underground Granary Vault • Lv. 3–5 Cellar Gnawers',
+    w: 20,
+    h: 15,
+    floorTile: 'path',
+    exitFloorTile: 'stone',
+    parentZoneId: 'meadows',
+    parentLabel: 'Whispering Meadows',
+    exitX: 31.5,
+    exitY: 17.6,
+    customize: (tiles) => {
+      // Flagstone grain aisle & timber cellar supports
+      paintRect(tiles, 7, 3, 12, 11, 'stone');
+      tiles[5][5] = 'wall';
+      tiles[5][14] = 'wall';
+      tiles[10][5] = 'wall';
+      tiles[10][14] = 'wall';
+    },
+    resourceNodes: [
+      {
+        id: 'herb_mill_cellar_sunleaf',
+        kind: 'herb_patch',
+        tierId: 'sunleaf_patch',
+        name: 'Cellar Sprout Patch (Lv.1)',
+        x: 3,
+        y: 11,
+        reqLevel: 1,
+        hp: 1,
+        maxHp: 1,
+        depletedUntil: 0,
+        respawnMs: 16_000
+      }
+    ],
+    spawns: [
+      { templateId: 'cellar_gnawer', x: 4, y: 7 },
+      { templateId: 'cellar_gnawer', x: 15, y: 7 },
+      { templateId: 'cellar_gnawer', x: 7, y: 4 },
+      { templateId: 'cellar_gnawer', x: 12, y: 4 },
+      { templateId: 'cellar_gnawer', x: 9, y: 6 },
+      { templateId: 'cellar_gnawer', x: 15, y: 11 }
+    ]
+  });
+}
+
+function buildLairWhisperHollow(): ZoneBlueprint {
+  return makeMicroLairRoom({
+    id: 'lair_whisper_hollow',
+    name: 'Mossy Tree Hollow',
+    subtitle: 'Heartwood Root Den • Lv. 4–6 Timber Beetles',
+    w: 20,
+    h: 15,
+    floorTile: 'grass',
+    exitFloorTile: 'path',
+    parentZoneId: 'whisperwood',
+    parentLabel: 'Whisperwood Grove',
+    exitX: 35.4,
+    exitY: 6.2,
+    customize: (tiles) => {
+      // Cozy mossy sap clearing + glistening spring alcove
+      paintRect(tiles, 5, 4, 14, 10, 'path');
+      paintRect(tiles, 15, 2, 17, 4, 'water');
+      tiles[4][6] = 'wall';
+      tiles[10][14] = 'wall';
+    },
+    resourceNodes: [
+      {
+        id: 'herb_whisper_hollow_moonpetal',
+        kind: 'herb_patch',
+        tierId: 'moonpetal_patch',
+        name: 'Hollow Moonpetal (Lv.3)',
+        x: 4,
+        y: 4,
+        reqLevel: 3,
+        hp: 1,
+        maxHp: 1,
+        depletedUntil: 0,
+        respawnMs: 18_000
+      }
+    ],
+    spawns: [
+      { templateId: 'timber_beetle', x: 6, y: 8 },
+      { templateId: 'timber_beetle', x: 13, y: 8 },
+      { templateId: 'timber_beetle', x: 10, y: 5 },
+      { templateId: 'timber_beetle', x: 7, y: 3 },
+      { templateId: 'timber_beetle', x: 13, y: 4 }
+    ]
+  });
+}
+
+function buildLairProspectorShaft(): ZoneBlueprint {
+  return makeMicroLairRoom({
+    id: 'lair_prospector_shaft',
+    name: 'Collapsed Mine Pocket',
+    subtitle: 'Forgotten Quarry Drift • Lv. 8–11 Quarry Bats & Moss Golem',
+    w: 22,
+    h: 16,
+    floorTile: 'floor_crypt',
+    exitFloorTile: 'stone',
+    parentZoneId: 'ironpeak',
+    parentLabel: 'Ironpeak Quarry',
+    exitX: 23,
+    exitY: 5,
+    customize: (tiles) => {
+      // Old minecart haulway + subterranean heat vents & brace pillars
+      paintRect(tiles, 8, 3, 13, 13, 'stone');
+      paintRect(tiles, 4, 7, 17, 9, 'stone');
+      tiles[5][6] = 'wall';
+      tiles[5][15] = 'wall';
+      tiles[11][6] = 'wall';
+      tiles[11][15] = 'wall';
+      tiles[3][3] = 'lava_crack';
+      tiles[3][18] = 'lava_crack';
+    },
+    resourceNodes: [
+      {
+        id: 'ore_prospector_shaft_copper',
+        kind: 'ore_vein',
+        tierId: 'copper_vein',
+        name: 'Drift Copper Vein (Lv.1)',
+        x: 4,
+        y: 9,
+        reqLevel: 1,
+        hp: 3,
+        maxHp: 3,
+        depletedUntil: 0,
+        respawnMs: 16_000
+      },
+      {
+        id: 'ore_prospector_shaft_iron',
+        kind: 'ore_vein',
+        tierId: 'iron_vein',
+        name: "Prospector's Iron Seam (Lv.3)",
+        x: 17,
+        y: 4,
+        reqLevel: 3,
+        hp: 4,
+        maxHp: 4,
+        depletedUntil: 0,
+        respawnMs: 20_000
+      }
+    ],
+    spawns: [
+      { templateId: 'quarry_bat', x: 5, y: 7 },
+      { templateId: 'quarry_bat', x: 16, y: 7 },
+      { templateId: 'quarry_bat', x: 8, y: 4 },
+      { templateId: 'quarry_bat', x: 14, y: 4 },
+      { templateId: 'quarry_bat', x: 11, y: 9 },
+      { templateId: 'moss_golem', x: 11, y: 3 }
+    ]
+  });
+}
+
+function buildLairGoblinHut(): ZoneBlueprint {
+  return makeMicroLairRoom({
+    id: 'lair_goblin_hut',
+    name: 'Goblin Raider Hut',
+    subtitle: 'Smoky Bandit Hideout • Lv. 8–11 Goblin Looters',
+    w: 20,
+    h: 16,
+    floorTile: 'path',
+    exitFloorTile: 'path',
+    parentZoneId: 'sunbrook_crossing',
+    parentLabel: 'Sunbrook Crossing',
+    exitX: 43,
+    exitY: 14,
+    customize: (tiles) => {
+      // Cobblestone hearth circle & rough raider posts
+      paintRect(tiles, 7, 5, 12, 9, 'stone');
+      tiles[4][4] = 'wall';
+      tiles[4][15] = 'wall';
+      tiles[11][4] = 'wall';
+      tiles[11][15] = 'wall';
+    },
+    resourceNodes: [
+      {
+        id: 'campfire_goblin_hut',
+        kind: 'campfire',
+        tierId: 'campfire',
+        name: 'Raider Roast Pit',
+        x: 9,
+        y: 7,
+        reqLevel: 1,
+        hp: 1,
+        maxHp: 1,
+        depletedUntil: 0,
+        respawnMs: 0
+      },
+      {
+        id: 'ore_goblin_hut_iron',
+        kind: 'ore_vein',
+        tierId: 'iron_vein',
+        name: 'Stolen Ore Pile (Lv.3)',
+        x: 16,
+        y: 4,
+        reqLevel: 3,
+        hp: 4,
+        maxHp: 4,
+        depletedUntil: 0,
+        respawnMs: 22_000
+      }
+    ],
+    spawns: [
+      { templateId: 'goblin_looter', x: 5, y: 7 },
+      { templateId: 'goblin_looter', x: 14, y: 7 },
+      { templateId: 'goblin_looter', x: 7, y: 4 },
+      { templateId: 'goblin_looter', x: 12, y: 4 },
+      { templateId: 'goblin_looter', x: 6, y: 11 },
+      { templateId: 'goblin_looter', x: 14, y: 11 }
+    ]
+  });
+}
+
+function buildLairSpiderHollow(): ZoneBlueprint {
+  return makeMicroLairRoom({
+    id: 'lair_spider_hollow',
+    name: 'Spider Hollow',
+    subtitle: 'Web-Draped Silk Cavern • Lv. 11–15 Briar Spiders & Broodspinner',
+    w: 24,
+    h: 18,
+    floorTile: 'floor_crypt',
+    exitFloorTile: 'path',
+    parentZoneId: 'briarwood_thicket',
+    parentLabel: 'Briarwood Thicket',
+    exitX: 30,
+    exitY: 13,
+    customize: (tiles) => {
+      // Winding earthen web tunnels into the central brood chamber
+      paintRect(tiles, 4, 4, 19, 13, 'path');
+      paintRect(tiles, 7, 5, 16, 10, 'floor_crypt');
+      tiles[6][6] = 'wall';
+      tiles[6][17] = 'wall';
+      tiles[12][6] = 'wall';
+      tiles[12][17] = 'wall';
+    },
+    resourceNodes: [
+      {
+        id: 'herb_spider_hollow_moonpetal',
+        kind: 'herb_patch',
+        tierId: 'moonpetal_patch',
+        name: 'Web-Draped Moonpetal (Lv.3)',
+        x: 19,
+        y: 12,
+        reqLevel: 3,
+        hp: 1,
+        maxHp: 1,
+        depletedUntil: 0,
+        respawnMs: 18_000
+      }
+    ],
+    spawns: [
+      { templateId: 'briar_spider', x: 6, y: 9 },
+      { templateId: 'briar_spider', x: 17, y: 9 },
+      { templateId: 'briar_spider', x: 8, y: 5 },
+      { templateId: 'briar_spider', x: 15, y: 5 },
+      { templateId: 'briar_spider', x: 12, y: 10 },
+      { templateId: 'broodspinner', x: 12, y: 3 }
+    ]
+  });
+}
+
+function buildLairBlightBurrow(): ZoneBlueprint {
+  return makeMicroLairRoom({
+    id: 'lair_blight_burrow',
+    name: 'Blighted Root Cavern',
+    subtitle: 'Twilight Fungal Sanctum • Lv. 15–18 Moss Trolls & Spore Wardens',
+    w: 22,
+    h: 16,
+    floorTile: 'floor_sanctum',
+    exitFloorTile: 'stone',
+    parentZoneId: 'blightwood_glade',
+    parentLabel: 'Blightwood Glade',
+    exitX: 31.5,
+    exitY: 6,
+    customize: (tiles) => {
+      // Glowing mossy underground seepage & ancient root pillars
+      paintRect(tiles, 6, 4, 15, 11, 'stone');
+      paintRect(tiles, 2, 2, 4, 4, 'water');
+      paintRect(tiles, 17, 2, 19, 4, 'water');
+      tiles[6][6] = 'wall';
+      tiles[6][15] = 'wall';
+      tiles[11][15] = 'wall';
+    },
+    resourceNodes: [
+      {
+        id: 'herb_blight_burrow_emberroot',
+        kind: 'herb_patch',
+        tierId: 'emberroot_patch',
+        name: 'Cavern Emberroot (Lv.5)',
+        x: 4,
+        y: 11,
+        reqLevel: 5,
+        hp: 1,
+        maxHp: 1,
+        depletedUntil: 0,
+        respawnMs: 20_000
+      }
+    ],
+    spawns: [
+      { templateId: 'moss_troll', x: 6, y: 8 },
+      { templateId: 'moss_troll', x: 15, y: 8 },
+      { templateId: 'moss_troll', x: 11, y: 9 },
+      { templateId: 'spore_warden', x: 8, y: 4 },
+      { templateId: 'spore_warden', x: 14, y: 4 },
+      { templateId: 'spore_warden', x: 11, y: 3 }
+    ]
+  });
+}
+
+export const TUTORIAL_ISLAND_BLUEPRINT: ZoneBlueprint = /*#__PURE__*/ buildTutorialIsland();
+export const TUTORIAL_GROVE_BLUEPRINT: ZoneBlueprint = /*#__PURE__*/ buildTutorialGrove();
+export const TUTORIAL_RUINS_BLUEPRINT: ZoneBlueprint = /*#__PURE__*/ buildTutorialRuins();
+export const TUTORIAL_HARBOR_BLUEPRINT: ZoneBlueprint = /*#__PURE__*/ buildTutorialHarbor();
+
+export const TUTORIAL_BLUEPRINTS: Record<string, ZoneBlueprint> = {
+  [TUTORIAL_ISLAND_ZONE_ID]: TUTORIAL_ISLAND_BLUEPRINT,
+  [TUTORIAL_GROVE_ZONE_ID]: TUTORIAL_GROVE_BLUEPRINT,
+  [TUTORIAL_RUINS_ZONE_ID]: TUTORIAL_RUINS_BLUEPRINT,
+  [TUTORIAL_HARBOR_ZONE_ID]: TUTORIAL_HARBOR_BLUEPRINT
+};
+
+export const INTERIOR_BLUEPRINTS: Record<string, ZoneBlueprint> = /*#__PURE__*/ syncBlueprintRecord({
+  valenhold_bank: buildValenholdBankInterior(),
+  valenhold_forge: buildValenholdForgeInterior(),
+  valenhold_pet_sanctuary: buildValenholdPetSanctuaryInterior(),
+  valenhold_library: buildValenholdLibraryInterior(),
+  valenhold_hall: buildValenholdHallInterior(),
+  valenhold_sanctuary: buildValenholdSanctuaryInterior(),
+  valenhold_shop: buildValenholdShopInterior(),
+  valenhold_salon: buildValenholdSalonInterior(),
+  valenhold_wizard_tower: buildValenholdWizardTowerInterior(),
+  valenhold_knight_fortress: buildValenholdKnightFortressInterior(),
+  valenhold_archery_tower: buildValenholdArcheryTowerInterior(),
+  mirrorlake_boathouse: buildMirrorlakeBoathouseInterior()
+});
+
+export const LAIR_BLUEPRINTS: Record<string, ZoneBlueprint> = /*#__PURE__*/ syncBlueprintRecord({
+  lair_slime_crack: buildLairSlimeCrack(),
+  lair_mill_cellar: buildLairMillCellar(),
+  lair_whisper_hollow: buildLairWhisperHollow(),
+  lair_prospector_shaft: buildLairProspectorShaft(),
+  lair_goblin_hut: buildLairGoblinHut(),
+  lair_spider_hollow: buildLairSpiderHollow(),
+  lair_blight_burrow: buildLairBlightBurrow()
+});
+
+export const OVERWORLD_BLUEPRINTS: Record<string, ZoneBlueprint> = /*#__PURE__*/ syncBlueprintRecord({
+  valenhold: buildValenhold(),
+  mirrorlake: buildMirrorlake(),
+  whisperwood: buildWhisperwood(),
+  ironpeak: buildIronpeak(),
+  ironpeak_depths: buildIronpeakDepths(),
+  starlight_cove: buildStarlightCove(),
+  starlight_shoals: buildStarlightShoals(),
+  meadows: buildMeadows(),
+  sunbrook_crossing: buildSunbrookCrossing(),
+  briarwood_thicket: buildBriarwoodThicket(),
+  blightwood_glade: buildBlightwoodGlade(),
+  goblin_outpost: buildGoblinOutpost(),
+  sunken_catacombs: buildSunkenCatacombs(),
+  ruins: buildRuins(),
+  ashen_citadel: buildAshenCitadel(),
+  sunscorched_dunes: buildSunscorchedDunes(),
+  mirage_canyon: buildMirageCanyon(),
+  frostpeak_summit: buildFrostpeakSummit(),
+  glacier_ridge: buildGlacierRidge(),
+  obsidian_caldera: buildObsidianCaldera(),
+  caldera_core: buildCalderaCore()
+});
+
+export function getZoneBlueprintById(zoneId: string): ZoneBlueprint | undefined {
+  if (TUTORIAL_BLUEPRINTS[zoneId]) return TUTORIAL_BLUEPRINTS[zoneId];
+  return OVERWORLD_BLUEPRINTS[zoneId] ?? INTERIOR_BLUEPRINTS[zoneId] ?? LAIR_BLUEPRINTS[zoneId];
+}
+
+export function createPqMapTemplate(templateId: string, instanceId: string): ZoneBlueprint {
+  if (templateId === 'pq_sanctum') {
+    return buildPqDungeon(instanceId, 'Sunken Sanctum (PQ)', 'floor_sanctum');
+  }
+  if (templateId === 'pq_ashen_bastion') {
+    return buildPqDungeon(instanceId, 'Ashen Bastion (PQ)', 'floor_sanctum');
+  }
+  if (templateId === 'pq_desert_temple') {
+    return buildPqDungeon(instanceId, 'Sunlit Temple (PQ)', 'sand');
+  }
+  if (templateId === 'pq_glacier_citadel') {
+    return buildPqDungeon(instanceId, 'Glacier Citadel (PQ)', 'snow');
+  }
+  if (templateId === 'pq_obsidian_crucible') {
+    return buildPqDungeon(instanceId, 'Obsidian Crucible (PQ)', 'lava_crack');
+  }
+  return buildPqDungeon(instanceId, 'Moonlit Crypt (PQ)', 'floor_crypt');
+}
+
+/**
+ * Builds one of the 9 strictly one-way connected chambers of the Lv.10–15 Fractured Belfry PQ.
+ * Every stage `0..7` features a sealed North Ascension Portal that unlocks when its puzzle/boss
+ * clears and leads forward only (no backtracking to earlier rooms).
+ */
+export function createBelfryStageMap(
+  stageIndex: number,
+  zoneId: string,
+  nextZoneId: string | null,
+  nextRoomLabel?: string
+): ZoneBlueprint {
+  const makeNorthPortal = (
+    x: number,
+    targetZoneId: string,
+    targetX: number,
+    targetY: number,
+    lockedHint: string,
+    label?: string
+  ): PortalState => ({
+    id: 'portal_pq_next',
+    x,
+    y: 1,
+    label: label ?? (nextRoomLabel ? `Ascend → ${nextRoomLabel}` : 'Ascend to Next Chamber →'),
+    targetZoneId,
+    targetX,
+    targetY,
+    rect: { minX: x - 1.35, maxX: x + 1.35, minY: 0.65, maxY: 2.25 },
+    edge: 'north',
+    style: 'orb',
+    locked: true,
+    lockedHint
+  });
+
+  const makeExitPortal = (w: number, h: number): PortalState => ({
+    id: 'portal_pq_exit',
+    x: Math.floor(w / 2),
+    y: h - 2,
+    label: 'Return to Valenhold',
+    targetZoneId: 'valenhold',
+    targetX: 21,
+    targetY: 7,
+    rect: { minX: Math.floor(w / 2) - 1.1, maxX: Math.floor(w / 2) + 1.1, minY: h - 1.9, maxY: h - 0.9 },
+    edge: 'south',
+    style: 'path'
+  });
+
+  // Stage 0: Belfry Vestibule (Pass Hunt)
+  if (stageIndex === 0) {
+    const w = 24;
+    const h = 16;
+    const tiles = makeGrid(w, h, 'floor_crypt', 'wall');
+    paintRect(tiles, 10, 1, 13, 14, 'stone');
+    paintRect(tiles, 3, 3, 8, 12, 'floor_sanctum');
+    paintRect(tiles, 15, 3, 20, 12, 'floor_sanctum');
+    tiles[5][6] = 'wall';
+    tiles[5][17] = 'wall';
+    tiles[11][6] = 'wall';
+    tiles[11][17] = 'wall';
+    return {
+      map: {
+        id: zoneId,
+        name: 'Belfry Vestibule (1/9)',
+        subtitle: 'Fractured Belfry PQ • Stage 1',
+        width: w,
+        height: h,
+        isSafeZone: false,
+        isInstance: true,
+        spawnX: 12,
+        spawnY: 13,
+        tiles,
+        npcs: [],
+        portals: [
+          makeExitPortal(w, h),
+          ...(nextZoneId
+            ? [makeNorthPortal(12, nextZoneId, 12, 13, 'Collect 10 Belfry Gear Passes to unseal the North Gate!')]
+            : [])
+        ],
+        obelisks: []
+      },
+      spawns: []
+    };
+  }
+
+  // Stage 1: Vault of Cracked Reliquaries (8 Caskets — 5 Passes, 3 Trapped Mimics)
+  if (stageIndex === 1) {
+    const w = 24;
+    const h = 16;
+    const tiles = makeGrid(w, h, 'floor_crypt', 'wall');
+    paintRect(tiles, 10, 1, 13, 14, 'stone');
+    paintRect(tiles, 2, 2, 8, 6, 'floor_sanctum');
+    paintRect(tiles, 15, 2, 21, 6, 'floor_sanctum');
+    paintRect(tiles, 2, 8, 8, 13, 'floor_sanctum');
+    paintRect(tiles, 15, 8, 21, 13, 'floor_sanctum');
+    // Alcove divider pillars with generous walkways
+    tiles[4][9] = 'wall';
+    tiles[5][9] = 'wall';
+    tiles[4][14] = 'wall';
+    tiles[5][14] = 'wall';
+    tiles[10][9] = 'wall';
+    tiles[11][9] = 'wall';
+    tiles[10][14] = 'wall';
+    tiles[11][14] = 'wall';
+    return {
+      map: {
+        id: zoneId,
+        name: 'Vault of Cracked Reliquaries (2/9)',
+        subtitle: 'Fractured Belfry PQ • Stage 2',
+        width: w,
+        height: h,
+        isSafeZone: false,
+        isInstance: true,
+        spawnX: 12,
+        spawnY: 13,
+        tiles,
+        npcs: [],
+        portals: nextZoneId
+          ? [makeNorthPortal(12, nextZoneId, 13, 13, 'Find 5 Gear Passes hidden inside the Reliquary Caskets!')]
+          : [],
+        obelisks: [
+          { id: 'reliquary_1', x: 4, y: 4, activated: false, label: 'Reliquary #1', kind: 'reliquary', badge: '1' },
+          { id: 'reliquary_2', x: 7, y: 4, activated: false, label: 'Reliquary #2', kind: 'reliquary', badge: '2' },
+          { id: 'reliquary_3', x: 16, y: 4, activated: false, label: 'Reliquary #3', kind: 'reliquary', badge: '3' },
+          { id: 'reliquary_4', x: 19, y: 4, activated: false, label: 'Reliquary #4', kind: 'reliquary', badge: '4' },
+          { id: 'reliquary_5', x: 4, y: 10, activated: false, label: 'Reliquary #5', kind: 'reliquary', badge: '5' },
+          { id: 'reliquary_6', x: 7, y: 10, activated: false, label: 'Reliquary #6', kind: 'reliquary', badge: '6' },
+          { id: 'reliquary_7', x: 16, y: 10, activated: false, label: 'Reliquary #7', kind: 'reliquary', badge: '7' },
+          { id: 'reliquary_8', x: 19, y: 10, activated: false, label: 'Reliquary #8', kind: 'reliquary', badge: '8' }
+        ]
+      },
+      spawns: []
+    };
+  }
+
+  // Stage 2: Gallery of the Twin Sentinels (Miniboss #1 + 2 Aegis Pylons)
+  if (stageIndex === 2) {
+    const w = 26;
+    const h = 16;
+    const tiles = makeGrid(w, h, 'floor_sanctum', 'wall');
+    paintRect(tiles, 10, 1, 15, 14, 'stone');
+    paintRect(tiles, 3, 4, 22, 11, 'floor_crypt');
+    paintRect(tiles, 10, 3, 15, 11, 'stone');
+    tiles[5][7] = 'wall';
+    tiles[5][18] = 'wall';
+    tiles[11][7] = 'wall';
+    tiles[11][18] = 'wall';
+    return {
+      map: {
+        id: zoneId,
+        name: 'Gallery of the Twin Sentinels (3/9)',
+        subtitle: 'Fractured Belfry PQ • Stage 3 Miniboss',
+        width: w,
+        height: h,
+        isSafeZone: false,
+        isInstance: true,
+        spawnX: 13,
+        spawnY: 13,
+        tiles,
+        npcs: [],
+        portals: nextZoneId
+          ? [makeNorthPortal(13, nextZoneId, 13, 13, 'Defeat the Brass Automaton Captain to unseal the North Gate!')]
+          : [],
+        obelisks: [
+          { id: 'pylon_west', x: 4, y: 6, activated: false, label: 'West Aegis Pylon', kind: 'pylon', badge: 'W' },
+          { id: 'pylon_east', x: 21, y: 6, activated: false, label: 'East Aegis Pylon', kind: 'pylon', badge: 'E' }
+        ]
+      },
+      spawns: []
+    };
+  }
+
+  // Stage 3: The Shadowed Passage (Dark Chamber + 3 Brazier Lanterns + 6 Shadow Lurkers)
+  if (stageIndex === 3) {
+    const w = 26;
+    const h = 16;
+    const tiles = makeGrid(w, h, 'floor_crypt', 'wall');
+    paintRect(tiles, 11, 1, 14, 14, 'stone');
+    paintRect(tiles, 3, 5, 22, 8, 'stone');
+    // Framing shadow pillars (zero overlap with lantern or lurker spawns)
+    tiles[7][6] = 'wall';
+    tiles[6][11] = 'wall';
+    tiles[6][15] = 'wall';
+    tiles[7][20] = 'wall';
+    tiles[11][10] = 'wall';
+    tiles[11][16] = 'wall';
+    return {
+      map: {
+        id: zoneId,
+        name: 'The Shadowed Passage (4/9)',
+        subtitle: 'Fractured Belfry PQ • Stage 4 (Darkness)',
+        width: w,
+        height: h,
+        isSafeZone: false,
+        isInstance: true,
+        isDarkChamber: true,
+        spawnX: 13,
+        spawnY: 13,
+        tiles,
+        npcs: [],
+        portals: nextZoneId
+          ? [makeNorthPortal(13, nextZoneId, 13, 13, 'Ignite all 3 Brazier Lanterns & slay 6 Shadow Lurkers!')]
+          : [],
+        obelisks: [
+          { id: 'lantern_west', x: 4, y: 6, activated: false, label: 'West Brazier Lantern', kind: 'lantern', badge: 'W' },
+          { id: 'lantern_north', x: 13, y: 3, activated: false, label: 'North Brazier Lantern', kind: 'lantern', badge: 'N' },
+          { id: 'lantern_east', x: 22, y: 6, activated: false, label: 'East Brazier Lantern', kind: 'lantern', badge: 'E' }
+        ]
+      },
+      spawns: []
+    };
+  }
+
+  // Stage 4: Hall of Echoing Weights (5 Numbered Floor Plates I-V + Central Astrolabe Arbiter)
+  if (stageIndex === 4) {
+    const w = 26;
+    const h = 16;
+    const tiles = makeGrid(w, h, 'floor_sanctum', 'wall');
+    paintRect(tiles, 4, 3, 21, 12, 'stone');
+    paintRect(tiles, 9, 6, 16, 10, 'floor_crypt');
+    tiles[3][4] = 'wall';
+    tiles[3][21] = 'wall';
+    tiles[12][4] = 'wall';
+    tiles[12][21] = 'wall';
+    return {
+      map: {
+        id: zoneId,
+        name: 'Hall of Echoing Weights (5/9)',
+        subtitle: 'Fractured Belfry PQ • Stage 5 Group Puzzle',
+        width: w,
+        height: h,
+        isSafeZone: false,
+        isInstance: true,
+        spawnX: 13,
+        spawnY: 13,
+        tiles,
+        npcs: [],
+        portals: nextZoneId
+          ? [makeNorthPortal(13, nextZoneId, 14, 17, 'Align 3 of the 5 Brass Floor Plates and check with the Arbiter!')]
+          : [],
+        obelisks: [
+          { id: 'plate_1', x: 5, y: 9, activated: false, label: 'Brass Plate I', kind: 'weight_plate', badge: 'I', stateTag: 'idle' },
+          { id: 'plate_2', x: 8, y: 5, activated: false, label: 'Brass Plate II', kind: 'weight_plate', badge: 'II', stateTag: 'idle' },
+          { id: 'plate_3', x: 13, y: 4, activated: false, label: 'Brass Plate III', kind: 'weight_plate', badge: 'III', stateTag: 'idle' },
+          { id: 'plate_4', x: 18, y: 5, activated: false, label: 'Brass Plate IV', kind: 'weight_plate', badge: 'IV', stateTag: 'idle' },
+          { id: 'plate_5', x: 21, y: 9, activated: false, label: 'Brass Plate V', kind: 'weight_plate', badge: 'V', stateTag: 'idle' },
+          { id: 'belfry_arbiter', x: 13, y: 9, activated: false, label: 'Astrolabe Arbiter', kind: 'arbiter', badge: '?' }
+        ]
+      },
+      spawns: []
+    };
+  }
+
+  // Stage 5: The Ascending Star-Walk (5 Separated Abyss Rows × 3 Stepping Tiles + Summit Ledge)
+  if (stageIndex === 5) {
+    const w = 28;
+    const h = 19;
+    const tiles = makeGrid(w, h, 'water', 'wall');
+    // Summit Ledge (y = 1..2)
+    paintRect(tiles, 5, 1, 22, 2, 'floor_sanctum');
+    // 5 Separated Stepping Ledges separated by impassable abyss water rows (y = 3, 6, 9, 12, 15)
+    const rowTileYs = [16, 13, 10, 7, 4]; // Row 0 (bottom start) -> Row 4 (top before summit)
+    const colXs = [8, 14, 20];
+    const starTiles: ObeliskState[] = [];
+    for (let r = 0; r < rowTileYs.length; r++) {
+      const ty = rowTileYs[r]!;
+      paintRect(tiles, 5, ty, 22, ty + 1, r % 2 === 0 ? 'stone' : 'floor_crypt');
+      for (let c = 0; c < colXs.length; c++) {
+        starTiles.push({
+          id: `star_r${r}_c${c}`,
+          x: colXs[c]!,
+          y: ty,
+          activated: false,
+          label: `Row ${r + 1} • Tile ${c + 1}`,
+          kind: 'star_tile',
+          badge: String(c + 1),
+          stateTag: 'idle',
+          row: r,
+          col: c
+        });
+      }
+    }
+    return {
+      map: {
+        id: zoneId,
+        name: 'The Ascending Star-Walk (6/9)',
+        subtitle: 'Fractured Belfry PQ • Stage 6 Trial Bridge',
+        width: w,
+        height: h,
+        isSafeZone: false,
+        isInstance: true,
+        spawnX: 14,
+        spawnY: 17,
+        tiles,
+        npcs: [],
+        portals: nextZoneId
+          ? [makeNorthPortal(14, nextZoneId, 13, 13, 'Reach the Summit Ledge by finding the safe Star Tile on all 5 rows!')]
+          : [],
+        obelisks: starTiles
+      },
+      spawns: []
+    };
+  }
+
+  // Stage 6: Antechamber of the Bell-Ringer (Miniboss #2 + 3 Ordered Bronze Chimes I -> II -> III)
+  if (stageIndex === 6) {
+    const w = 26;
+    const h = 16;
+    const tiles = makeGrid(w, h, 'floor_sanctum', 'wall');
+    paintRect(tiles, 6, 3, 19, 12, 'stone');
+    paintRect(tiles, 10, 4, 15, 9, 'floor_crypt');
+    tiles[4][5] = 'wall';
+    tiles[4][20] = 'wall';
+    tiles[11][5] = 'wall';
+    tiles[11][20] = 'wall';
+    return {
+      map: {
+        id: zoneId,
+        name: 'Antechamber of the Bell-Ringer (7/9)',
+        subtitle: 'Fractured Belfry PQ • Stage 7 Miniboss',
+        width: w,
+        height: h,
+        isSafeZone: false,
+        isInstance: true,
+        spawnX: 13,
+        spawnY: 13,
+        tiles,
+        npcs: [],
+        portals: nextZoneId
+          ? [makeNorthPortal(13, nextZoneId, 14, 15, 'Defeat the Belfry Chronomancer to unseal the Shattered Orrery!')]
+          : [],
+        obelisks: [
+          { id: 'chime_1', x: 4, y: 8, activated: false, label: 'Bronze Chime I', kind: 'chime', badge: 'I' },
+          { id: 'chime_2', x: 13, y: 3, activated: false, label: 'Bronze Chime II', kind: 'chime', badge: 'II' },
+          { id: 'chime_3', x: 21, y: 8, activated: false, label: 'Bronze Chime III', kind: 'chime', badge: 'III' }
+        ]
+      },
+      spawns: []
+    };
+  }
+
+  // Stage 7: The Shattered Orrery (Final Boss — Horologium, Sovereign of the Fracture)
+  if (stageIndex === 7) {
+    const w = 28;
+    const h = 18;
+    const tiles = makeGrid(w, h, 'floor_sanctum', 'wall');
+    paintRect(tiles, 4, 3, 23, 14, 'floor_crypt');
+    paintRect(tiles, 12, 1, 15, 16, 'stone');
+    paintRect(tiles, 4, 7, 23, 10, 'stone');
+    tiles[5][7] = 'wall';
+    tiles[5][20] = 'wall';
+    tiles[12][7] = 'wall';
+    tiles[12][20] = 'wall';
+    return {
+      map: {
+        id: zoneId,
+        name: 'The Shattered Orrery (8/9)',
+        subtitle: 'Fractured Belfry PQ • Final Boss Sanctum',
+        width: w,
+        height: h,
+        isSafeZone: false,
+        isInstance: true,
+        spawnX: 14,
+        spawnY: 15,
+        tiles,
+        npcs: [],
+        portals: nextZoneId
+          ? [
+              makeNorthPortal(
+                14,
+                nextZoneId,
+                12,
+                13,
+                'Vanquish Horologium to unlock the 45s Gilded Bell-Vault!',
+                'Enter Gilded Bell-Vault (Bonus!)'
+              )
+            ]
+          : [],
+        obelisks: []
+      },
+      spawns: []
+    };
+  }
+
+  // Stage 8: The Gilded Bell-Vault (45s Bonus Treasure Room — 10 Golden Chests!)
+  const w = 24;
+  const h = 16;
+  const tiles = makeGrid(w, h, 'floor_sanctum', 'wall');
+  paintRect(tiles, 10, 2, 13, 14, 'bridge');
+  paintRect(tiles, 3, 3, 20, 12, 'stone');
+  paintRect(tiles, 10, 2, 13, 14, 'bridge');
+  return {
+    map: {
+      id: zoneId,
+      name: 'The Gilded Bell-Vault (9/9)',
+      subtitle: 'Fractured Belfry PQ • 45s Bonus Vault',
+      width: w,
+      height: h,
+      isSafeZone: true,
+      isInstance: true,
+      spawnX: 12,
+      spawnY: 13,
+      tiles,
+      npcs: [],
+      portals: [makeExitPortal(w, h)],
+      obelisks: []
+    },
+    spawns: []
+  };
+}
+
+export function buildGuildHallMap(
+  instanceId: string,
+  guildName: string,
+  hallUpgrades: readonly GuildHallUpgradeId[] = []
+): ZoneBlueprint {
+  const w = 20;
+  const h = 14;
+  const upgradeSet = new Set(hallUpgrades);
+  const hallNpcs: NpcState[] = [];
+  if (upgradeSet.has('master_forge')) {
+    hallNpcs.push({
+      id: `${instanceId}_forgemaster`,
+      name: 'Guild Forgemaster',
+      role: 'blacksmith',
+      x: 10,
+      y: 3,
+      sprite: 'npc_blacksmith',
+      dialogue: 'Your guild’s Master Forge burns hot! Temper gear (+1..+10) or apply scrolls right from your Guild Hall.'
+    });
+  }
+  const hallNodes: ResourceNodeState[] = [
+    {
+      id: `${instanceId}_hearth`,
+      kind: 'campfire',
+      tierId: 'kitchen_t4',
+      name: 'Guild Master Kitchen (Tier 4)',
+      x: 6,
+      y: 6,
+      reqLevel: 1,
+      hp: 1,
+      maxHp: 1,
+      depletedUntil: 0,
+      respawnMs: 0
+    },
+    {
+      id: `${instanceId}_anvil`,
+      kind: 'anvil',
+      tierId: 'foundry_t3',
+      name: 'Guild Master Foundry (Tier 3)',
+      x: 13,
+      y: 6,
+      reqLevel: 1,
+      hp: 1,
+      maxHp: 1,
+      depletedUntil: 0,
+      respawnMs: 0
+    }
+  ];
+  if (upgradeSet.has('alchemy_cauldron')) {
+    hallNodes.push({
+      id: `${instanceId}_cauldron`,
+      kind: 'cauldron',
+      tierId: 'cauldron',
+      name: 'Guild Alchemy Cauldron (+10% Herblore XP)',
+      x: 5,
+      y: 9,
+      reqLevel: 1,
+      hp: 1,
+      maxHp: 1,
+      depletedUntil: 0,
+      respawnMs: 0
+    });
+  }
+  if (upgradeSet.has('runic_altar')) {
+    hallNodes.push({
+      id: `${instanceId}_altar`,
+      kind: 'rune_altar',
+      tierId: 'rune_altar',
+      name: 'Guild Runic Altar (+10% Runecrafting XP)',
+      x: 14,
+      y: 9,
+      reqLevel: 1,
+      hp: 1,
+      maxHp: 1,
+      depletedUntil: 0,
+      respawnMs: 0
+    });
+  }
+  const blueprint = makeInteriorRoom(
+    instanceId,
+    `${guildName} Guild Hall`,
+    'Private Guild Sanctuary • Hearth, Anvil, Sparring Dummy & Unlocked Guild Stations',
+    w,
+    h,
+    'stone',
+    26,
+    18,
+    (tiles) => {
+      // Grand central timber carpet & marble sanctuary dais
+      paintRect(tiles, 8, 3, 11, 12, 'bridge');
+      paintRect(tiles, 4, 4, 15, 7, 'floor_sanctum');
+      // Central hearth fountain/brazier centerpiece
+      tiles[5][9] = 'fountain';
+      tiles[5][10] = 'fountain';
+      // Corner banner pillars
+      tiles[3][3] = 'wall';
+      tiles[3][16] = 'wall';
+      tiles[10][3] = 'wall';
+      tiles[10][16] = 'wall';
+    },
+    hallNpcs,
+    hallNodes
+  );
+  blueprint.map.isInstance = true;
+  blueprint.spawns = [{ templateId: 'training_dummy', x: 15, y: 11 }];
+  return blueprint;
+}
+

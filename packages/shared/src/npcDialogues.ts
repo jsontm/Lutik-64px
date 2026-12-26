@@ -1,0 +1,4946 @@
+import type { DialogueBeat, DialogueReplyOption, NpcDialoguePayload, NpcState, PlayerState } from './types.js';
+
+export type DialoguePlayerContext = Pick<PlayerState, 'name' | 'classId'> &
+  Partial<Pick<PlayerState, 'metNpcIds' | 'quests' | 'tutorial' | 'level' | 'equipment'>>;
+
+export interface ProgressedChatVariant {
+  when: (player: DialoguePlayerContext) => boolean;
+  beats: DialogueBeat[];
+}
+
+export interface NpcCharacterScript {
+  /** Personal introduction played the very first time the hero meets this NPC */
+  firstMeeting: DialogueBeat[];
+  /** Casual town-lore / character conversation available anytime via "Chat" */
+  casualChat: DialogueBeat[];
+  /** Shorter follow-up menu prompt used after intro/chat beats in the same session so the NPC never repeats a cold greeting */
+  afterIntroGreeting?: string;
+  /** Story-reactive casual chats checked in order (most recent story beat wins) */
+  progressedChats?: ProgressedChatVariant[];
+}
+
+function isQuestDone(player: DialoguePlayerContext, questId: string): boolean {
+  return player.quests?.[questId]?.status === 'completed';
+}
+
+function formatText(
+  text: string,
+  player: Pick<PlayerState, 'name' | 'classId'>
+): string {
+  const heroName = player.name?.trim() || 'Adventurer';
+  const classTitle =
+    player.classId === 'knight'
+      ? 'Knight'
+      : player.classId === 'wizard'
+        ? 'Wizard'
+        : 'Bowman';
+  return text
+    .replace(/\{playerName\}/g, heroName)
+    .replace(/\{classTitle\}/g, classTitle);
+}
+
+export function hydrateDialogueBeats(
+  beats: DialogueBeat[],
+  player: Pick<PlayerState, 'name' | 'classId'>
+): DialogueBeat[] {
+  return beats.map((beat) => ({
+    ...beat,
+    text: formatText(beat.text, player),
+    replies: beat.replies?.map(
+      (r): DialogueReplyOption => ({
+        ...r,
+        label: formatText(r.label, player),
+        playerLine: formatText(r.playerLine, player),
+        npcReaction: formatText(r.npcReaction, player),
+        npcFollowUp: r.npcFollowUp ? formatText(r.npcFollowUp, player) : undefined
+      })
+    )
+  }));
+}
+
+/**
+ * Handcrafted first-meeting introductions, topic memory tags & story-reactive casual chats
+ * for Valenhold Haven, Heartland skilling masters, and Starfall Archipelago mentors.
+ */
+export const NPC_CHARACTER_SCRIPTS: Record<string, NpcCharacterScript> = {
+  npc_merchant: {
+    afterIntroGreeting: "Anyway—while you're leaning on my counter, {playerName}, need supplies or ready to talk business?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Hold on—salt spray on your shoulders and fresh harbor dust on your boots! You've got to be {playerName}. Welcome inside the walls of Valenhold Haven. I'm Bram—I keep Market Square stocked and half the watch fed.",
+        replies: [
+          {
+            id: 'bram_intro_eager',
+            topic: 'town',
+            label: "Good to meet you, Bram. How's Valenhold holding up?",
+            playerLine: "Good to meet you, Bram! Feels good to step onto solid cobblestone—how's the town faring?",
+            npcReaction: "Inside the walls? Warm bread, loud hammers, and Cedric fussing over every copper coin in his bank. Outside the East Gate, though, the rains washed Emerald Slimes right up to the wagon posts.",
+            npcFollowUp: "Give yourself five minutes to meet the folks around the square—once you know whose roof does what, Valenhold feels like home fast."
+          },
+          {
+            id: 'bram_intro_gear',
+            topic: 'work',
+            label: "I'm looking for honest work—and stronger gear.",
+            playerLine: "Name's {playerName}. I didn't cross the strait to sightsee—where's the real work and better gear?",
+            npcReaction: "Hah, straight to the ledger! A {classTitle} after my own heart. You'll want Orin's Smithy up north and Aurelia's Grand Exchange right on the square—good crafters and hunters are making a killing this month.",
+            npcFollowUp: "Let's get you introduced around the square first, then I've got real work waiting past the East Gate."
+          },
+          {
+            id: 'bram_intro_look',
+            topic: 'explore',
+            label: "This place is huge—I'm still getting my bearings.",
+            playerLine: "Valenhold's a whole stone city compared to the coast! Just trying to learn which street goes where.",
+            npcReaction: "Don't let the stone arches fool you—everything important sits a short stroll from the fountain. Bank's west, Forge is north, Grand Exchange is right across the cobbles, and Sister Elara's fountain sits dead center.",
+            npcFollowUp: "Stop by my stall anytime you need potions, scrolls, or a lead on what's stirring outside the walls, {playerName}."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Busiest morning we've had all week, {playerName}. Three caravan runners swore the wolves past the brook are howling at midday now.",
+        replies: [
+          {
+            id: 'bram_chat_tip',
+            topic: 'gold',
+            label: 'How are folks making steady gold around here?',
+            playerLine: "Between you and me, Bram, what's the smartest way to build up coin early on?",
+            npcReaction: "Craft your own armor set once to wear—then keep hammering spare bronze or boarhide pieces while you level Smithing! I pay fair coin over the counter, and Aurelia's Grand Exchange pays even better when delvers don't feel like mining."
+          },
+          {
+            id: 'bram_chat_gear',
+            topic: 'gear',
+            label: 'Where should I hunt for real upgrades next?',
+            playerLine: "Once I outgrow starter gear, where do the worthwhile upgrades come from?",
+            npcReaction: "Boars in Whispering Meadows drop hides for Boarhide Brigandine and Forged Bronze blades, and once you cross into Briarwood, spiders drop silk that half the artisans in town are begging for."
+          }
+        ]
+      }
+    ],
+    progressedChats: [
+      {
+        when: (p) => isQuestDone(p, 'quest_msq_04_goblin_front'),
+        beats: [
+          {
+            speaker: 'npc',
+            mood: 'proud',
+            text: "My shelves are stocked floor to rafters again thanks to you hauling those supply crates back from Goblin Outpost, {playerName}! Folks in the square still talk about how you broke their line.",
+            replies: [
+              {
+                id: 'bram_prog_ch4_crypt',
+                label: 'Any word from Lyra about the Moonlit Crypt?',
+                playerLine: "Glad Market Square is back in business, Bram—has Lyra sent any scouts down toward the Sunken Catacombs?",
+                npcReaction: "Every watchman near the North Gate says the stone hums louder after sunset. Stock up on potions and hot food before you march down there!"
+              },
+              {
+                id: 'bram_prog_ch4_trade',
+                label: "Good to see Valenhold thriving.",
+                playerLine: "Makes the fight worth it seeing the square busy and bright again.",
+                npcReaction: "You've earned a seat by any hearth in Valenhold, {classTitle}—stop by my counter anytime."
+              }
+            ]
+          }
+        ]
+      },
+      {
+        when: (p) => isQuestDone(p, 'quest_msq_02_tools_of_trade'),
+        beats: [
+          {
+            speaker: 'npc',
+            mood: 'warn',
+            text: "Orin came storming out of his smithy with soot up to his eyebrows telling me about that violet copper you pulled out of Ironpeak, {playerName}. Whatever's humming under this valley, I'm glad you're out ahead of it.",
+            replies: [
+              {
+                id: 'bram_prog_ch2_supplies',
+                label: 'Are the town food and timber stores holding?',
+                playerLine: "Barnaby's shallows are clean and Rowan's southern oak is solid—your East Gate beams should be rolling in soon.",
+                npcReaction: "Best news I've heard since Tuesday! Keep your pack stocked with cooked food and elixirs before you push into Briarwood—things bite harder past the brook."
+              },
+              {
+                id: 'bram_prog_ch2_market',
+                label: 'How are crafted goods selling right now?',
+                playerLine: "With everyone bracing for Briarwood, are bronze and iron pieces moving?",
+                npcReaction: "Flying off the racks! Craft yourself a Heartland Forged set first, then sell whatever extra blades and helms you hammer while training up Smithing."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_healer: {
+    afterIntroGreeting: "The water's cool and clear today, {playerName}. Need a moment's rest, or something on your mind?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Step close to the basin, traveler—you look like you've walked twice as far as your boots wanted. I'm Sister Elara. I tend the Sanctuary Fountain here in Valenhold, and I never charge a copper for patching up a neighbor.",
+        replies: [
+          {
+            id: 'elara_intro_warm',
+            topic: 'fountain',
+            label: "Nice to meet you, Sister Elara. I'm {playerName}.",
+            playerLine: "Good to meet you, Sister Elara—I'm {playerName}. Even the air around this fountain feels lighter.",
+            npcReaction: "Old stone holds old peace, {playerName}. Whenever the wilds leave you bruised or running dry on mana, come stand beside the basin and I'll set you right.",
+            npcFollowUp: "I also keep our alchemy cauldron simmering just across the flagstones if you ever take up Herblore."
+          },
+          {
+            id: 'elara_intro_danger',
+            topic: 'roads',
+            label: 'How rough are the roads outside Valenhold?',
+            playerLine: "People keep glancing nervously at the East Gate—how dangerous is it really out there?",
+            npcReaction: "Whispering Meadows won't overwhelm a careful {classTitle}, so long as you respect a charging Wild Boar. Briarwood beyond the creek is another story—go in tempered gear with hot food in your pack.",
+            npcFollowUp: "And never let pride keep you from stepping back to the fountain. Living heroes finish more quests than stubborn ones."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "You're carrying yourself steadier than the day you arrived, {playerName}. Funny how quickly the Heartland puts calluses on a traveler's hands.",
+        replies: [
+          {
+            id: 'elara_chat_thanks',
+            label: 'How do you keep up with every bruised rookie in town?',
+            playerLine: "You patch up half the watch and every green adventurer who stumbles back through the gate—when do you ever rest?",
+            npcReaction: "Hah—usually when Bram slips a warm meat pie onto the fountain ledge and refuses to leave until I eat it. A town stays strong when folks watch out for each other."
+          },
+          {
+            id: 'elara_chat_story',
+            label: "Have you noticed anything odd around the Sanctuary lately?",
+            playerLine: "Anything strange turning up in the valley springs or the wards?",
+            npcReaction: "After heavy rain, the fountain basin tastes faintly of cold iron—and the slimes near the East Gate have been restless well past dusk. Something deep down is shifting."
+          }
+        ]
+      }
+    ],
+    progressedChats: [
+      {
+        when: (p) => isQuestDone(p, 'quest_msq_02_tools_of_trade'),
+        beats: [
+          {
+            speaker: 'npc',
+            mood: 'warn',
+            text: "Dockhand Finn sent me a sealed jar of that silver Mirrorlake silt by courier, {playerName}. Even wrapped in wool, the glass sweats frost. Orin is right—the heartstone beneath the old Catacombs hasn't stirred like this in my lifetime.",
+            replies: [
+              {
+                id: 'elara_prog_ch2_ready',
+                label: "We'll push into Briarwood and find out what's waking it.",
+                playerLine: "Orin's helping me temper my steel for Briarwood—I'll trace this all the way to its source.",
+                npcReaction: "Keep elixirs and cooked food stacked before you cross the brook, {playerName}. And stop by the basin whenever you return from the brush."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_blacksmith: {
+    afterIntroGreeting: "Coals are white-hot, {playerName}. Stepping up to the anvil, tempering gear, or got news for me?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "BWAHAHA! Mind the tongs, rookie—just pulled a bar out of the throat of the furnace! Name's Orin, Forgemaster of Valenhold. Let's have a name to go with those dusty boots.",
+        replies: [
+          {
+            id: 'orin_intro_proud',
+            topic: 'smith',
+            label: "I'm {playerName}. Teach me to forge gear that actually bites.",
+            playerLine: "I'm {playerName}! I want to hammer my own weapons and armor instead of relying on scrap drops.",
+            npcReaction: "HA! Now THAT'S music louder than my bellows! Haul Copper and Iron down from Ironpeak Quarry, mix in hides or spider silk from the wilds, and my anvil will turn out sets that leave merchant junk in the dust.",
+            npcFollowUp: "Better yet—wear your favorite set once, then hammer spare blades and plates while training Smithing and sell 'em across the square for crisp gold!"
+          },
+          {
+            id: 'orin_intro_upgrade',
+            topic: 'upgrade',
+            label: "I'm {playerName}—can you make the gear I already wear stronger?",
+            playerLine: "I'm {playerName}. Once I forge or loot a good weapon, how do I push it even further?",
+            npcReaction: "Starlight Tempering! Bring me Starlight Stones and a little coin, and I'll hammer any blade or cuirass right up to +10—just pack a Warding Charm once we get past +5 so the steel doesn't crack under the heat!",
+            npcFollowUp: "My foundry door's always open, {playerName}. You bring the metal, I'll bring the fire."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "Still hear from young Bramwell out on Starfall every month, {playerName}. Kid writes three pages about copper slag and forgets to mention if he's eating proper dinners!",
+        replies: [
+          {
+            id: 'orin_chat_masterwork',
+            label: 'What makes a Masterwork forge piece so special?',
+            playerLine: "People keep whispering about Masterwork sets—what separates them from regular forged iron?",
+            npcReaction: "Regular bronze and iron hold an edge; Masterworks drink monster cores and ancient timber right into the grain! Once you pull an Elder Blightwood Heartcore, bring it right to my indoor Grand Foundry."
+          },
+          {
+            id: 'orin_chat_keep',
+            label: 'Got any tips for turning Smithing into gold?',
+            playerLine: "Once I've forged my own armor set, is there still a reason to keep hammering bars?",
+            npcReaction: "Every reason! Spare Bronze Pioneer, Heartland Forged, and Iron blades sell clean for more than the raw ore—and players hunting PQs pay top coin on Aurelia's Exchange for high-tier crafted sets!"
+          }
+        ]
+      }
+    ],
+    progressedChats: [
+      {
+        when: (p) => isQuestDone(p, 'quest_msq_02_tools_of_trade'),
+        beats: [
+          {
+            speaker: 'npc',
+            mood: 'warn',
+            text: "Still got that chunk of Torin's violet copper cooling in a clay bowl, {playerName}. Damn thing hums whenever the wind blows off the Catacombs. Make sure your steel's tempered before you tangle with Briarwood packs.",
+            replies: [
+              {
+                id: 'orin_prog_ch2_temper',
+                label: 'How high should I temper before Briarwood?',
+                playerLine: "Is +1 enough for Briarwood, or should I push my weapon higher?",
+                npcReaction: "Even +1 or +2 takes the bite out of wolf hides—pair that with a Forged Bronze Broadsword or Heartland Forged Mail and you'll slice right through 'em."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_banker: {
+    afterIntroGreeting: "Your ledger sits right on top, {playerName}. Opening the vault, or something else on your mind?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Ah—mind the ink blotter! Good day, {playerName}. I am Vaultkeeper Cedric, custodian of the Valenhold Royal Bank. If it glints, stacks, or smells faintly of lake perch, we keep it locked dry behind twelve inches of granite.",
+        replies: [
+          {
+            id: 'cedric_intro_store',
+            topic: 'store',
+            label: "Good to meet you, Cedric—my pack already fills up fast.",
+            playerLine: "Nice to meet you, Cedric! Between ores, logs, and loot, I already needed somewhere safe to stash extras.",
+            npcReaction: "Sensible soul! Sixty reinforced slots await you—and please, use the 'Deposit Resources' drawer instead of dumping wet fish directly onto my mahogany counter like half the rookies do."
+          },
+          {
+            id: 'cedric_intro_safe',
+            topic: 'safe',
+            label: "Can my best gear really sit safe in here?",
+            playerLine: "If I stash spare armor sets and upgrade scrolls in your vault, nothing's touching them?",
+            npcReaction: "Not a goblin, dragon, nor absent-minded adventurer has misplaced a single copper coin on my watch, {playerName}. My books balance to the grain."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Everything neatly tallied down to your last Starlight Stone, {playerName}. Though if you ever bring back Briar Spider silk, kindly wrap it first—it stuck my favorite quill to the desk Tuesday.",
+        replies: [
+          {
+            id: 'cedric_chat_ok',
+            label: "Promise I'll spool the silk neatly next time.",
+            playerLine: "Fair warning, Cedric—I'll tie the silk spools tight before handing them over.",
+            npcReaction: "A considerate hero AND a solvent one. Rare combination!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_exchange: {
+    afterIntroGreeting: "Boards are ticking fast today, {playerName}. Checking listings, or want to talk trade?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Step right up to the tally boards, {playerName}! I'm Clerk Aurelia—I run Valenhold's Grand Exchange. Every spare blade, fresh catch, ore stack, and rare drop in the realm changes hands right across this counter.",
+        replies: [
+          {
+            id: 'aurelia_intro_trade',
+            topic: 'trade',
+            label: "So I can sell extra gear I craft to other players here?",
+            playerLine: "Nice to meet you, Aurelia! Once I make my own armor set, I can craft extras and sell them right here?",
+            npcReaction: "Bingo! You only need one suit of armor on your back—the extras you forge while training Smithing turn straight into gold here, or you can post a Buy Order and let miners deliver ore while you're off clearing dungeons."
+          },
+          {
+            id: 'aurelia_intro_rich',
+            topic: 'rich',
+            label: "Sounds like where I'll build my fortune.",
+            playerLine: "A real player market? I plan on becoming the wealthiest {classTitle} in Valenhold.",
+            npcReaction: "Hah—now that's ambition with a pulse, {playerName}! Watch crafted weapons, Spider Silk, Boar Hide, and cooked boss meals—those move faster than cold ale on harvest night!"
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Prices are lively this afternoon, {playerName}! Dungeon teams are snapping up Boar Roasts and Prospector Tonics faster than cooks can plate them.",
+        replies: [
+          {
+            id: 'aurelia_chat_browse',
+            label: "What's fetching the best coin for early crafters?",
+            playerLine: "If I've got spare copper, oak, or boar hides, what's moving quickest?",
+            npcReaction: "Forged Bronze weapons, Bronze Pioneer plates, Heartland Forged Mail, and bundles of Briar Spider Silk—never sell raw ore cheap when two minutes at Orin's anvil doubles its worth!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_pq: {
+    afterIntroGreeting: "The archway's quiet for the moment, {playerName}. Looking to queue a dungeon, or just catching up?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Easy there, {playerName}—feel that cool draft curling off the stone arch? I'm Lyra the Gatekeeper. Yes, Elder Lyra back on Starfall is my grandmother—and yes, she still sends me knitted socks by ferryboat.",
+        replies: [
+          {
+            id: 'lyra_intro_pq',
+            topic: 'pq',
+            label: "What waits behind that stone arch?",
+            playerLine: "Haha, small world—Elder Lyra mentioned you! What kind of trials wait behind your gate?",
+            npcReaction: "Timed dungeon runs—starting with the Moonlit Crypt—built for solo heroes or four-person parties. Clear them for PQ Tokens, ★ Legendary Aspect gear, and serious combat power.",
+            npcFollowUp: "Gear up around the Heartland first, then come see me when you're ready to step through."
+          },
+          {
+            id: 'lyra_intro_ready',
+            topic: 'ready',
+            label: "Dungeons and boss loot? Count me in!",
+            playerLine: "Sounds right up my alley, Lyra—once my gear's sharp, I'm clearing every run you've got.",
+            npcReaction: "Hah, grandmother picked a bold {classTitle} this time! Forge solid armor, pack hot food, and come find me whenever you're ready to test your mettle against the Crypt Warden.",
+            npcFollowUp: "And if you want a quick tour of the Pet Sanctuary and Grand Library while you're getting settled, ask me anytime."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'curious',
+        text: "The seals on the Moonlit Crypt hum louder after sundown, {playerName}. Bring a solid crafted set—and a friend or two if you've got 'em—before stepping across!",
+        replies: [
+          {
+            id: 'lyra_chat_tokens',
+            label: 'What can I trade PQ Tokens for?',
+            playerLine: "What kind of gear do you keep behind the counter for PQ Tokens?",
+            npcReaction: "Guardian Rings, Ribbon Caps, Wing Cloaks, and later Frostguard and Caldera sets with ★ Legendary Aspects—the kind of pieces that turn a tough fight into a victory lap!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_slayer: {
+    afterIntroGreeting: "Blade sharp, {playerName}? Ready for a hunting contract, or just swapping war stories?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "Hmph. Another fresh {classTitle} eyeing the East Gate? Name's Vex—Valenhold's Slayer Master. Bram pays for errands; I pay for clean hunts and dead monsters.",
+        replies: [
+          {
+            id: 'vex_intro_hunt',
+            topic: 'hunt',
+            label: 'Point me at real prey, Vex.',
+            playerLine: "I'm {playerName}. Give me a real target and watch me clear it.",
+            npcReaction: "Good—no whining about blisters. Take my Slayer contracts and every kill on task earns Slayer XP, extra drop luck, and Slayer Points toward real hunter gear."
+          },
+          {
+            id: 'vex_intro_cautious',
+            topic: 'scale',
+            label: "Do your contracts match what I can actually survive?",
+            playerLine: "I'm {playerName}. Are you sending me after meadow beasts or throwing me straight to dragons?",
+            npcReaction: "I don't waste promising rookies on beasts ten sizes too big—not before breakfast, anyway. Your assignments scale right alongside your level and steel."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warn',
+        text: "Don't break your Slayer streak, {playerName}. Every fifth and tenth contract back-to-back pays out a fat stack of bonus Slayer Points.",
+        replies: [
+          {
+            id: 'vex_chat_nod',
+            label: "I'll keep the streak rolling.",
+            playerLine: "Count on it, Vex—no skipped tasks on my ledger.",
+            npcReaction: "Good. Now go put that weapon to work."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_stylist: {
+    afterIntroGreeting: "Back by the mirror so soon, {playerName}? Ready for a new look?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Oh, darling—sea salt and forge soot in the exact same fringe! Welcome to Valenhold, {playerName}! I'm Mira, the Royal Stylist. Just because you fight slimes doesn't mean you have to look like one.",
+        replies: [
+          {
+            id: 'mira_intro_style',
+            topic: 'style',
+            label: 'Can you change my hair and cloak colors?',
+            playerLine: "Ha, fair point! Nice to meet you, Mira—what kind of styles do you do?",
+            npcReaction: "Fresh cuts, rich dyes, cloak tints, earned titles, even custom combat flair! Step into my parlor whenever your armor needs a look to match."
+          },
+          {
+            id: 'mira_intro_laugh',
+            topic: 'boots',
+            label: "Hey, road dust proves I've actually been working!",
+            playerLine: "Hey now—these muddy boots earned every scuff on the way here!",
+            npcReaction: "And we'll frame that grit with a hairstyle worthy of a Valenhold legend, {playerName}. Come take a peek at the mirror!"
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Looking sharper already, {playerName}! A matching cloak dye can turn mismatched dungeon drops into a signature outfit.",
+        replies: [
+          {
+            id: 'mira_chat_ok',
+            label: "You've got the sharpest eye in town, Mira.",
+            playerLine: "Nobody in Valenhold spots a crooked hem faster than you, Mira.",
+            npcReaction: "Flattery earns you complimentary styling tips, darling!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_pet_keeper: {
+    afterIntroGreeting: "The pups perked right up when you stepped in, {playerName}! Visiting the sanctuary?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Careful by the doorway—the Valen Pups love untying newcomers' bootlaces! Hello {playerName}, I'm Keeper Willow. I raise Valenhold's loyal travel companions and stable mounts.",
+        replies: [
+          {
+            id: 'willow_intro_pets',
+            topic: 'pets',
+            label: 'Can a companion actually travel beside me in the wilds?',
+            playerLine: "Nice to meet you, Willow! Do pets really follow me out into the meadows and dungeons?",
+            npcReaction: "Right at your heels! A good companion scoops up ground loot so you stay focused on fighting, and nudges a healing potion into your hand if your health dips low."
+          },
+          {
+            id: 'willow_intro_mounts',
+            topic: 'mounts',
+            label: "What about a mount for the long roads?",
+            playerLine: "The Heartland roads stretch a long way—do you raise riding mounts too?",
+            npcReaction: "I sure do! Nothing makes hauling ore from Ironpeak or chasing bounties across Briarwood feel smoother than a swift steed beneath you. Come meet who's waiting!"
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Animals know a steady heart before you even speak, {playerName}. Give your companion a tap on the head now and then—they love the fuss!",
+        replies: [
+          {
+            id: 'willow_chat_ok',
+            label: "I'll make sure they're well looked after.",
+            playerLine: "They're spoiled rotten already, Willow—don't worry.",
+            npcReaction: "Hah, I knew I liked you the moment you walked in!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_librarian: {
+    afterIntroGreeting: "Careful around the inkpots, {playerName}. Checking the Bestiary archives?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'curious',
+        text: "Aha—step around that stack of parchment! Welcome to the Grand Library, {playerName}. I'm Archivist Aldous. Every beast, drop table, and rare artifact spotted across Lutik ends up neatly inked on my shelves.",
+        replies: [
+          {
+            id: 'aldous_intro_lore',
+            topic: 'drops',
+            label: 'Can your archives tell me what monsters drop?',
+            playerLine: "Nice to meet you, Aldous! If I'm hunting a specific reagent or gear set, your books track it?",
+            npcReaction: "Down to the exact percentage! Every creature you defeat adds fresh pages to your Bestiary—and hitting Mastery milestones even sharpens your Gold and Drop Luck permanently."
+          },
+          {
+            id: 'aldous_intro_collect',
+            topic: 'collect',
+            label: "I'd love to fill out every page in the library.",
+            playerLine: "A living encyclopedia of every monster and treasure in the realm? I'm filling every entry!",
+            npcReaction: "Spoken like a scholar with a sharp blade! Come—let me lay the Codex open for you."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'curious',
+        text: "Fascinating entries coming in from Whispering Meadows and Briarwood lately, {playerName}. Even humble boars and spiders carry reagents that master smiths prize!",
+        replies: [
+          {
+            id: 'aldous_chat_ok',
+            label: "I'll bring back plenty more field notes.",
+            playerLine: "Leave the fieldwork to me, Aldous—I'll keep your inkwells busy.",
+            npcReaction: "Splendid! Nothing sharpens steel like knowing what your quarry hides."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_instructor_knight: {
+    afterIntroGreeting: "Stand steady, {playerName}. Ready to review your Knight training?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "Steady stance, {playerName}—good shoulders! I am Sir Gareth, Commander of Valenhold's Knight Fortress. Every sworn Vanguard, Paladin, and Berserker earns their spurs under these banners.",
+        replies: [
+          {
+            id: 'gareth_intro_knight',
+            topic: 'job',
+            label: 'How do I earn my 1st Job Knight promotion?',
+            playerLine: "Honored to meet you, Sir Gareth! What does it take to move past beginner training?",
+            npcReaction: "Train up to Level 8 for my First Job Trial and hit Level 10 to take the oath. You'll unlock full Knight blades, tower shields, and real front-line techniques—then choose Paladin or Berserker at Level 30."
+          },
+          {
+            id: 'gareth_intro_honor',
+            topic: 'honor',
+            label: "I'll forge solid steel and earn my place here.",
+            playerLine: "I won't ask for shortcuts, Commander—I'll earn my oath out in the Heartland first.",
+            npcReaction: "That is the backbone of a true guardian, {playerName}. Keep your shield arm honest and return when you're ready for the trial!"
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "A strong shield buys you a heartbeat; a clean strike ends the argument. Never neglect Defense or forged armor, {playerName}.",
+        replies: [
+          {
+            id: 'gareth_chat_ok',
+            label: 'Sound counsel, Commander.',
+            playerLine: "I'll keep my guard tight out in the thicket, Sir Gareth.",
+            npcReaction: "Steel and discipline, {playerName}!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_instructor_wizard: {
+    afterIntroGreeting: "Watch the chalk circle by your heel, {playerName}. Ready to study?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'curious',
+        text: "Mind the chalk rune—I just spent an hour sweeping starlight ash off that tile! Welcome to the Arcane Tower, {playerName}. I'm Archmage Selene. I turn spark-happy apprentices into true elementalists.",
+        replies: [
+          {
+            id: 'selene_intro_magic',
+            topic: 'job',
+            label: 'What arcane paths open up as I grow stronger?',
+            playerLine: "Nice to meet you, Archmage Selene! What awaits once I pass my 1st Job Trial?",
+            npcReaction: "At Level 10 you'll claim true staves, Blink, and Frost Nova—and at Level 30 you'll choose between scorching Pyromancy or battlefield-freezing Cryomancy!"
+          },
+          {
+            id: 'selene_intro_power',
+            topic: 'power',
+            label: 'I want spells that light up the whole battlefield.',
+            playerLine: "Forget tiny sparks—I want to master real elemental fire and frost!",
+            npcReaction: "Hah—just promise not to singe Aldous's tapestries next door! Pair Runewoven Oak or Ironbound staves with your casting and watch your spells bloom."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'curious',
+        text: "Don't overlook Runecrafting and Herblore, {playerName}. A wizard who brews their own tonics and carves their own staves never runs dry mid-boss!",
+        replies: [
+          {
+            id: 'selene_chat_ok',
+            label: "I'll keep my cauldron and altar busy.",
+            playerLine: "Wise advice, Archmage—good crafting keeps my mana singing.",
+            npcReaction: "May starlight steady every cast!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_instructor_ranger: {
+    afterIntroGreeting: "Quiet feet as always, {playerName}. What brings you up the Archery Tower?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Quiet footsteps—half the recruits clatter up these stairs like tin pans. I'm Huntmaster Cael of the Archery Tower. Welcome, {playerName}—if you mean to master bow, wind, and wildcraft, you're in the right loft.",
+        replies: [
+          {
+            id: 'cael_intro_bow',
+            topic: 'job',
+            label: 'What opens up on the Bowman path?',
+            playerLine: "Good to meet you, Huntmaster Cael! What do I unlock once I pass my 1st Job Trial?",
+            npcReaction: "True warbows, Piercing Shot, Volley, and Dodge Roll at Level 10—then at Level 30 you'll pick between long-range Sniper precision or trap-weaving Warden craft."
+          },
+          {
+            id: 'cael_intro_aim',
+            topic: 'kite',
+            label: 'I prefer staying fast and hitting before they get close.',
+            playerLine: "Why trade bruises up close when I can land crits from across the clearing?",
+            npcReaction: "Spoken like a born marksman, {playerName}. String your own Oak and Birchwood bows with Briar Spider silk, and keep your eyes out for Briarstalker gear."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Read the wind and keep two steps of space behind your heel, {playerName}. Clean footwork saves more hides than heavy plate ever will.",
+        replies: [
+          {
+            id: 'cael_chat_ok',
+            label: 'Light feet and clean shots.',
+            playerLine: "Always moving, Huntmaster—never standing flat-footed.",
+            npcReaction: "Clear sights out in the thicket!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_angler: {
+    afterIntroGreeting: "Pull up a bait crate, {playerName}. Need tackle, or ready to talk about Mirrorlake?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Whoa—easy on the loose plank, you'll spook the perch! Hah, just teasing, {playerName}. I'm Old Barnaby. Forty winters on these piers, and that weathered cabin behind me is my boathouse.",
+        replies: [
+          {
+            id: 'barnaby_intro_fish',
+            topic: 'fish',
+            label: 'The water is clear—I can see fish right under the pier!',
+            playerLine: "Good to meet you, Barnaby! Look at those silver schools darting right beside the pilings!",
+            npcReaction: "Mirrorlake's fed Valenhold since before the outer walls went up—though the deep shoals turned weirdly jumpy after last night's cold mist.",
+            npcFollowUp: "Duck inside my boathouse anytime to say hello to young Finn, or grab a word with me whenever you want proper tackle."
+          },
+          {
+            id: 'barnaby_intro_cook',
+            topic: 'cook',
+            label: 'Smells like oak smoke—do folks grill their catch right here?',
+            playerLine: "Nice to meet you, Barnaby! That woodsmoke down the terrace smells like somebody's searing fresh perch.",
+            npcReaction: "Field Kitchen's twenty paces south of the pier! Nothing puts fight back into a {classTitle}'s legs like hot perch with a pinch of Sunleaf over oak coals."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Hear that slow ripple out past the west reeds, {playerName}? Either a trophy bass is cruising, or the deep current's still cold from the northern creek.",
+        replies: [
+          {
+            id: 'barnaby_chat_ok',
+            label: 'How are you and Finn holding up out here?',
+            playerLine: "Finn keeping those nets patched up inside the boathouse?",
+            npcReaction: "Best dockhand I ever had—even if he insists on bottling every odd pebble and cold clump of silt that washes in. Tight lines, {playerName}!"
+          },
+          {
+            id: 'barnaby_chat_spots',
+            label: 'Where do the bigger fish hide as my Fishing climbs?',
+            playerLine: "Once I outgrow shallow perch, which pier should I try next?",
+            npcReaction: "Perch hug this East Pier, Fly Trout love the North Cove eddy around Lv.10, and the western dropoff is spear-and-harpoon water once your arms are seasoned!"
+          }
+        ]
+      }
+    ],
+    progressedChats: [
+      {
+        when: (p) => isQuestDone(p, 'quest_msq_02_tools_of_trade'),
+        beats: [
+          {
+            speaker: 'npc',
+            mood: 'warm',
+            text: "The shallows are still biting clean as ever, {playerName}! Finn says Sister Elara picked up that frosty silt jar—and word reached the pier that Orin found the same chill inside Ironpeak's copper.",
+            replies: [
+              {
+                id: 'barnaby_prog_ch2_ok',
+                label: 'Glad Mirrorlake is feeding the town safely.',
+                playerLine: "Good to hear the perch are still clean—Valenhold's watch is going to need hot meals with Briarwood riled up.",
+                npcReaction: "You swing back anytime you need a fresh catch or heavier rods, {playerName}. That Driftwood Rod looks right at home on your belt!"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_finn_boathouse: {
+    afterIntroGreeting: "Stove's still warm in here, {playerName}. Something else I can help with?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Oh—watch that slick plank by the skiff slip! I'm Finn. I mend Old Barnaby's nets, wax the spare rods, and try to keep the kettle from boiling dry in here.",
+        replies: [
+          {
+            id: 'finn_intro_cabin',
+            topic: 'cabin',
+            label: "Cozy setup you've got inside this boathouse!",
+            playerLine: "Nice to meet you, Finn—I'm {playerName}. Smells like cedar shavings, pine pitch, and warm tea in here.",
+            npcReaction: "Hah, thanks! Barnaby framed these rafters before Valenhold's south gate even had arches. Duck inside anytime the lake wind gets teeth!"
+          },
+          {
+            id: 'finn_intro_silt',
+            topic: 'silt',
+            label: "What's that frosty jar sitting on your workbench?",
+            playerLine: "Hey Finn—why is there frost creeping up the outside of that jar right next to your stove?",
+            npcReaction: "Creepy, right? Scraped that pale silver silt off the west cove nets at dawn. Set it three feet from the coals an hour ago and it STILL bites like January ice!"
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Hey {playerName}! Keeping that Driftwood Rod waxed? Even on dead-calm mornings, cold ripples still drift in from the northern stream.",
+        replies: [
+          {
+            id: 'finn_chat_pier',
+            label: 'Any word back from Sister Elara about that silt?',
+            playerLine: "Did Sister Elara figure out what that freezing ash-silt actually is?",
+            npcReaction: "She sealed it in ward-glass and hurried straight to Orin's Smithy. Whatever's waking beneath the valley, I'm glad a {classTitle} like you is on the trail!"
+          },
+          {
+            id: 'finn_chat_thanks',
+            label: 'That Driftwood Rod still casts like a dream.',
+            playerLine: "Just stopped in to say thanks again for rigging that rod—smooth cast every time.",
+            npcReaction: "Anytime! I've got fresh cedar floats drying by the eaves whenever you step up to deeper piers."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_woodsman: {
+    afterIntroGreeting: "Got a minute to lean on the chopping block, {playerName}? What can I do for you?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Timber! Heh—quick feet, {playerName}, didn't even flinch. I'm Forester Rowan. I tend Whisperwood Grove, cut gate beams for Valenhold, and keep green hands from dulling good steel on knots.",
+        replies: [
+          {
+            id: 'rowan_intro_wood',
+            topic: 'wood',
+            label: 'What can I actually craft from Whisperwood logs?',
+            playerLine: "Good to meet you, Rowan! Besides cooking fires, what do Oak and Birch logs turn into?",
+            npcReaction: "Bows, quivers, spellstaves, Runewoven hoods, even handles for forged blades and upgraded rods! Pair clean timber with Ironpeak metal or Spider Silk and you can outfit yourself for eras."
+          },
+          {
+            id: 'rowan_intro_grove',
+            topic: 'grove',
+            label: "It's peaceful out here under these oaks.",
+            playerLine: "Hard to believe slimes and boars are just over the ridge—this grove feels calm.",
+            npcReaction: "Calm near my campfire, aye—just mind the eastern edge where the brush thickens toward Briarwood. Wolves and spiders have been pacing the tree line since dusk."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Oak gets you started, {playerName}, but wait till your Woodcutting hits Lv.12 and you split your first Silver Birch—that timber flexes like steel in a bow or staff.",
+        replies: [
+          {
+            id: 'rowan_chat_ok',
+            label: 'Any trick to felling faster?',
+            playerLine: "Got any woodsman's secret for hauling more logs per trip?",
+            npcReaction: "Eat an Herb-Seared Perch Skewer or sip a Prospector's Tonic before you start swinging—and forge yourself a Steel Woodaxe as soon as Ironpeak iron opens up!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_miner: {
+    afterIntroGreeting: "Dust's settling, {playerName}. Ready to talk stone, pickaxes, or quarry work?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "Hear that iron ring off the cliff face? Welcome to Ironpeak Quarry, {playerName}! I'm Master Miner Torin. Every blade, helm, and gate hinge in Valenhold started right here as stubborn rock.",
+        replies: [
+          {
+            id: 'torin_intro_mine',
+            topic: 'smelt',
+            label: 'Can I smelt ore right here without hauling it back to town?',
+            playerLine: "Good to meet you, Torin! That big Blast Smelter right over there—can I pour bars on the spot?",
+            npcReaction: "Sharp eyes! Crack Copper or Iron seams on the terraces, pour bars right in my Blast Smelter, then hammer Bronze Pioneer or Heartland gear at the Quarry Anvil or down in Orin's Smithy!"
+          },
+          {
+            id: 'torin_intro_pick',
+            topic: 'veins',
+            label: 'Which seams should I work first?',
+            playerLine: "Where's the best spot for a newcomer to start swinging a pickaxe?",
+            npcReaction: "Copper seams line the lower terrace right at Lv.1—easy to smelt into Bronze Bars for starter weapons and profit. Once your Mining climbs to Lv.12, the deep Iron ledges open up!"
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "Don't fight the rock, {playerName}—read the fracture line and let the pick head do the work. Hit it clean and you'll even shake loose raw Starlight now and then.",
+        replies: [
+          {
+            id: 'torin_chat_ok',
+            label: 'How are Prospector Durn and the upper drifts holding up?',
+            playerLine: "Saw old Durn camping up by the north drift—he staying out of trouble?",
+            npcReaction: "Stubborn as bedrock, that one! Still swears the richest iron pocket in Ironpeak sits behind that collapsed timber shaft—just watch out for the Moss Golem inside if you peek in."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_zahra: {
+    afterIntroGreeting: "Grab a cup of mint water while you're in the shade, {playerName}—what brings you to the Waystone?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Shade and cool water to you, {playerName}! Few outlanders cross the Sunscorched Dunes without losing their bearings. I am Nomad Sage Zahra, keeper of the Desert Waystone.",
+        replies: [
+          {
+            id: 'zahra_intro_explore',
+            topic: 'dunes',
+            label: "Good to meet you, Zahra! What's out in these dunes?",
+            playerLine: "Glad to find a friendly camp out here, Zahra! What dangers should I watch for in the Dunes?",
+            npcReaction: "Dune Scorpions ambush from beneath the warm sand, and Sand Djinns whip up blinding cyclones in Mirage Canyon to the south.",
+            npcFollowUp: "Bring Cleanse Draughts for scorpion venom, and speak with me whenever you want work—the desert rewards bold travelers."
+          },
+          {
+            id: 'zahra_intro_frost',
+            topic: 'frost',
+            label: "I've heard the Dunes lead toward Frostpeak?",
+            playerLine: "People back in Valenhold say this camp is the gateway to Frostpeak Summit too.",
+            npcReaction: "You heard right, {classTitle}! Once you master the heat of the Dunes and Mirage Canyon, I'll guide you straight up the glacier pass to Frostwarden Eirik."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "The desert stars never lie, {playerName}. Tonight they whisper of shifting relics deep inside Mirage Canyon.",
+        replies: [
+          {
+            id: 'zahra_chat_tip',
+            label: 'Any survival tips for fighting Sand Djinns?',
+            playerLine: "Got any desert wisdom for taking down Mirage Stalkers and Djinns?",
+            npcReaction: "Never stand still when a Djinn raises its arms—dodge sideways, strike during its recovery, and watch for Mirage Strider and Sunfire gear!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_eirik: {
+    afterIntroGreeting: "Keep your hands near the brazier, {playerName}—what do you need up here on the ridge?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "Ha! You actually made it up Frostpeak Summit without freezing solid, {playerName}! I'm Frostwarden Eirik—I hold the ridge watch above Glacier Pass.",
+        replies: [
+          {
+            id: 'eirik_intro_cold',
+            topic: 'summit',
+            label: "It's freezing up here—what are we up against?",
+            playerLine: "Good to meet you, Eirik! This wind bites right through armor—what roams these peaks?",
+            npcReaction: "Frost Yetis, armored Rime Knights, and ancient Glacier Wyrms! Keep moving so their frost chills don't lock your boots to the ice.",
+            npcFollowUp: "Clear Glacier Ridge and bring me Permafrost Shards, and I'll outfit you in Frostguard steel strong enough to face the Obsidian Caldera!"
+          },
+          {
+            id: 'eirik_intro_ready',
+            topic: 'fight',
+            label: "Cold won't stop me—point me at the toughest fight.",
+            playerLine: "I didn't climb Frostpeak to hide by a fire, Eirik—where's the real fight?",
+            npcReaction: "Spoken like a true {classTitle}! Push east onto Glacier Ridge if you want a test worthy of your steel."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "Storm's rolling off the northern crags, {playerName}—good hunting weather if your cloak is thick and your blade is sharp!",
+        replies: [
+          {
+            id: 'eirik_chat_caldera',
+            label: "What's beyond Frostpeak?",
+            playerLine: "Once I conquer Glacier Ridge, what waits next?",
+            npcReaction: "The Obsidian Caldera—pure fire after pure ice. Stock up on Supreme Potions and Runic imbues before you step through that rift!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_miller_tobias: {
+    afterIntroGreeting: "Catching your breath by the mill wheel, {playerName}? What can I do for you?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Whoa there—don't mind the flour dust on my apron! I'm Tobias, keeper of the Old Mill Crossroads. Good to see another set of boots out in Whispering Meadows, {playerName}.",
+        replies: [
+          {
+            id: 'tobias_intro_cellar',
+            topic: 'cellar',
+            label: "Nice to meet you, Tobias! What's wrong with the mill?",
+            playerLine: "Good to meet you, Tobias! You look like you've got your hands full out here.",
+            npcReaction: "You bet I do! Cellar Gnawers chewed right through the floorboards beneath my mill—and the Wild Boars up north have been tearing up the clover.",
+            npcFollowUp: "At least a fresh boar haunch roasts up sweeter than anything in Valenhold's inns, if someone's brave enough to haul one in."
+          },
+          {
+            id: 'tobias_intro_lairs',
+            topic: 'meadows',
+            label: 'Are there hidden caves around the Meadows?',
+            playerLine: "Are there hidden dens around Whispering Meadows worth exploring?",
+            npcReaction: "Sure are! Aside from my Old Mill Cellar right behind me, there's a glowing rock fissure called Slime Crack down near the southwest pond—quiet spot if you want Crystal Slimes all to yourself."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Nothing beats the breeze off Sunlit Brook, {playerName}—well, except quiet grain sacks without gnawers chewing holes in 'em!",
+        replies: [
+          {
+            id: 'tobias_chat_meadows',
+            label: 'Where should I explore next?',
+            playerLine: "Any local tips for exploring Whispering Meadows?",
+            npcReaction: "Check Slime Crack down southwest if you want Crystal Slimes for Herblore tonics, cross north toward Sunbrook Crossing once your steel's stronger, or hunt boars along the ridge for Hearty Boar Roasts!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_prospector_durn: {
+    afterIntroGreeting: "Lantern's still lit, {playerName}. Want to talk rock or that north drift?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Heh—hear that echo from the north drift? Name's Durn, oldest prospector in Ironpeak Quarry! Good to see a sharp-eyed {classTitle} like you, {playerName}.",
+        replies: [
+          {
+            id: 'durn_intro_shaft',
+            topic: 'shaft',
+            label: "What's inside that mine shaft behind you?",
+            playerLine: "Nice to meet you, Durn! What's hiding inside that timbered shaft?",
+            npcReaction: "My old Collapsed Mine Pocket! Used to pull sweet copper and iron out of there until Cavern Swoopers and a big Quarry Moss Golem moved right in.",
+            npcFollowUp: "Clear 'em out for me and I'll part with some Starlight Stones and a scroll from my lucky pack!"
+          },
+          {
+            id: 'durn_intro_mining',
+            topic: 'mining',
+            label: 'Any tips for mining Ironpeak?',
+            playerLine: "Got any old prospector advice for working Ironpeak Quarry?",
+            npcReaction: "Watch the sparkle on the veins, upgrade your pickaxe with Torin as soon as you can, and duck into my mine pocket whenever you want a quick scrap between smelting runs!"
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Still hear wings fluttering in that north drift, {playerName}. Keep your torch steady if you head inside!",
+        replies: [
+          {
+            id: 'durn_chat_golem',
+            label: 'How tough is that Moss Golem?',
+            playerLine: "Any trick to taking down a Quarry Moss Golem?",
+            npcReaction: "Thick stone hide shrugs off light pokes—burn it with fire or arcane bursts, and dodge back when it winds up its heavy slam! Those Moss Golem Shards are pure gold for armor smiths too."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_scout_mara: {
+    afterIntroGreeting: "Bridge is quiet for the moment, {playerName}. What's on your mind?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Easy, traveler—friend or raider? Hah, relax! I'm Scout Mara of the Valenhold River Watch. Glad to see {playerName} holding the Sunbrook bridge.",
+        replies: [
+          {
+            id: 'mara_intro_goblins',
+            topic: 'raiders',
+            label: "What's the trouble around Sunbrook Crossing?",
+            playerLine: "Friend! I'm {playerName}. What are you keeping watch for out here?",
+            npcReaction: "Goblin Looters! A sneaky band threw up a smoky Raider Hut on the east ridge and started picking off supply carts at sundown.",
+            npcFollowUp: "If you're up for raiding their hideout, say the word—the valley needs every steady {classTitle} we've got."
+          },
+          {
+            id: 'mara_intro_valley',
+            topic: 'valley',
+            label: 'This river valley is gorgeous—what else is here?',
+            playerLine: "Sunbrook Crossing looks rich in resources! What's worth checking out?",
+            npcReaction: "Best all-in-one valley in Heartland! Rich river fishing below the bridge, copper and iron bluffs to the northeast, and wild willow groves all along the banks."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "River's running clear today, {playerName}, and the orchards smell sweet—almost makes you forget those goblins up on the ridge!",
+        replies: [
+          {
+            id: 'mara_chat_east',
+            label: 'Where does the east road lead?',
+            playerLine: "Where does the trail past Sunbrook lead?",
+            npcReaction: "South drops you back into Whispering Meadows, west climbs into Whisperwood Grove, and the wilds east of Meadows lead straight into Briarwood Thicket!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_ranger_kaelen: {
+    afterIntroGreeting: "Keep your eyes on the canopy, {playerName}. What do you need?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warn',
+        text: "Keep your voice low and your eyes on the branches, {playerName}. I'm Ranger Kaelen—I patrol the Briarwood trail between Meadows and the Goblin Outpost.",
+        replies: [
+          {
+            id: 'kaelen_intro_hollow',
+            topic: 'hollow',
+            label: "What's lurking deeper in Briarwood?",
+            playerLine: "Good to meet you, Kaelen. Something's got you on edge—what's out there?",
+            npcReaction: "Spider Hollow, just north of this clearing. A huge Broodspinner dug into the roots and her silk-weavers are spilling onto the King's Road.",
+            npcFollowUp: "Help me thin her brood and bring down the Broodspinner, and I'll reward you straight from the Rangers' strongbox."
+          },
+          {
+            id: 'kaelen_intro_woods',
+            topic: 'woods',
+            label: 'Got any survival tips for Briarwood?',
+            playerLine: "What should a {classTitle} watch out for in Briarwood Thicket?",
+            npcReaction: "Wolves patrol the ridges and Briar Brutes guard the old stones east of the river—and save every spool of Briar Spider Silk you pull, because bowyers and armorers pay top coin for it."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Wind's shifting south from the swamps, {playerName}. Good day to stock up on potions before pushing deeper into the woods.",
+        replies: [
+          {
+            id: 'kaelen_chat_outpost',
+            label: "What's south past Briarwood?",
+            playerLine: "What waits past the southern Briarwood trail?",
+            npcReaction: "Goblin Outpost—true Frontier territory for Level 20+ fighters! Gear up in Briarwood and Blightwood Glade before marching south."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_warden_sylvi: {
+    afterIntroGreeting: "The glade listens, {playerName}. Speak softly—what brings you back?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warn',
+        text: "Step gently around the moat, {playerName}. I am Warden Sylvi, caretaker of Blightwood's ancient stone ring—though the blight grows bolder by the hour.",
+        replies: [
+          {
+            id: 'sylvi_intro_burrow',
+            topic: 'blight',
+            label: 'Where is the blight coming from?',
+            playerLine: "Nice to meet you, Sylvi! What's causing the strange glow on the east ridge?",
+            npcReaction: "The Blighted Root Cavern—an old hollow under the elderwoods now choked with Blight Spore Wardens. Their spores are creeping across the whole glade.",
+            npcFollowUp: "If you have the courage to step beneath those roots and purge the Spore Wardens, the grove—and I—will reward you richly."
+          },
+          {
+            id: 'sylvi_intro_ring',
+            topic: 'ring',
+            label: 'Tell me about this ancient stone ring.',
+            playerLine: "What is that stone island in the middle of the moat?",
+            npcReaction: "An old runic sanctuary from before Valenhold was built! Monoliths still hum with essence there, though Moss Trolls claim the flagstones now."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Listen closely and you can still hear the ancient elderwoods humming beneath the moss, {playerName}.",
+        replies: [
+          {
+            id: 'sylvi_chat_trees',
+            label: 'Are those rare trees along the glade?',
+            playerLine: "I noticed rare timber along the edges of Blightwood Glade—what kind are they?",
+            npcReaction: "Ancient Elderwoods and even a pair of rare Ashen Ironwoods tucked into the corners! Skilled woodcutters travel from across Heartland to harvest them."
+          }
+        ]
+      }
+    ]
+  },
+
+  // ==================== STARFALL ARCHIPELAGO INSTRUCTORS ====================
+  npc_tutorial_guide: {
+    afterIntroGreeting: "Warming up by the watchhouse, {playerName}? Ready to get dry gear on your back?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "There you are—closer to the hearth, {playerName}, you're soaked clear through! I'm Elder Lyra. We watched the Dawnrunner's mast snap when that strange violet squall struck before dawn—I've been keeping watch down the shingle ever since.",
+        replies: [
+          {
+            id: 'lyra_tut_intro_ready',
+            topic: 'stranded',
+            label: "That storm came out of nowhere—what is this island?",
+            playerLine: "Glad you spotted me, Elder Lyra. That violet lightning tore our sails in half—where did the tide throw us?",
+            npcReaction: "Starfall Landing—a wreck-watch waystation half a day's sail west of Valenhold Haven. I haven't seen stormlight turn violet over the strait in forty years, and I don't like what it means for the mainland.",
+            npcFollowUp: "Rest easy for now. Harbormaster Voss runs the supply sloop back to Valenhold from our eastern pier—we'll get you dry clothes, proper food, and a real bronze weapon before you sail."
+          },
+          {
+            id: 'lyra_tut_intro_valenhold',
+            topic: 'valenhold',
+            label: "I lost my pack in the hull—can I still reach Valenhold?",
+            playerLine: "My sea chest went straight to the bottom with the Dawnrunner. Is there any boat heading back across to Valenhold?",
+            npcReaction: "Voss's ferry makes the crossing from Starfall Harbor on the east side of the island—on clear mornings you can even spot the smoke from Orin's smithy over the waves, and my granddaughter Lyra keeps watch at the town gatehouse.",
+            npcFollowUp: "Nobody leaves Starfall empty-handed, {playerName}. First let's get a dry cloak over your shoulders before the sea breeze chills you through."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Smell that salt breeze mixed with Pip's woodsmoke, {playerName}? Stand near me a breath whenever your scrapes need mending—island air does the rest.",
+        replies: [
+          {
+            id: 'lyra_tut_chat_island',
+            label: 'Who else lives out along the Starfall trail?',
+            playerLine: "Besides your watchhouse here, who am I going to meet heading east toward the harbor?",
+            npcReaction: "Captain Garrick drilling recruits up by the yard, Pip keeping a skillet hot by the waterfall pond, young Bramwell hammering away at Copper Bluff quarry, Mystic Talia out in the old ruins, and stubborn old Voss down at the harbor."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_tut_captain: {
+    afterIntroGreeting: "Alright, {playerName}—feet planted, eyes up. Ready to run the yard?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "So you're the survivor who dragged off the Dawnrunner! Don't look ashamed of that salt-soaked spar in your hand, {playerName}—half the Valenhold watch started out with worse after a rough crossing. I'm Captain Garrick.",
+        replies: [
+          {
+            id: 'garrick_intro_fight',
+            topic: 'fight',
+            label: "It's all I pulled from the wreck—show me how to hold my own.",
+            playerLine: "My real gear went down with the ferry, Captain—show me how to stay alive with this until I can forge proper steel.",
+            npcReaction: "THAT'S the right head on your shoulders! Footwork beats fancy steel every single morning. You learn to read a wind-up and Step out of trouble now, and when Bramwell puts real bronze in your hands at the quarry, you'll be dangerous."
+          },
+          {
+            id: 'garrick_intro_stats',
+            topic: 'stronger',
+            label: "I already feel steadier since getting off the shingle.",
+            playerLine: "Shaking off the chill up at Lyra's watchhouse helped—I already feel sharper than when I woke on the beach.",
+            npcReaction: "Surviving a reef wreck wakes your blood right up! Put those fresh Stat and Ability Points to work while we drill—a recruit who trains smart outlasts a brute twice their size."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "Never plant your heels in a red telegraph ring, {playerName}! Even King Pinch up at the harbor telegraphs his big claw slam—Step clean out of it and punish him while his arm's stuck in the sand.",
+        replies: [
+          {
+            id: 'garrick_chat_aim',
+            label: 'How do I keep from missing fast targets?',
+            playerLine: "Those Tidepool crabs skitter sideways fast—any trick to landing aimed skills?",
+            npcReaction: "Tap for a quick snap-shot when they're close, or hold and lead slightly ahead of their stride when they're scurrying across the beach."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_tut_pip: {
+    afterIntroGreeting: "Skillet's still hot, {playerName}! Need the net and hatchet or just warming your hands?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "Whoa—mind the sizzling grease! Welcome down to Starfall Grove, {playerName}! I'm Pip. Garrick's loud enough to scare the perch clean across the pond, so I keep a hearth burning here for everyone who survives his yard.",
+        replies: [
+          {
+            id: 'pip_intro_food',
+            topic: 'food',
+            label: "Smells way better than bitter health potions.",
+            playerLine: "Whew, that brick oven smells incredible, Pip—does real food hold up in a fight?",
+            npcReaction: "Hold up? A crisp Grilled Perch mends nearly a hundred health in one bite—and out on the mainland, hunters sear boar roasts and herbal skewers that boost your swing and your harvest speed for minutes on end!"
+          },
+          {
+            id: 'pip_intro_tools',
+            topic: 'tools',
+            label: "How do I fish or chop if my hands are full with my weapon?",
+            playerLine: "Wait—if I start fishing or cutting oak, do I have to stow my weapon every time?",
+            npcReaction: "Not a chance! Every adventurer clips nets, rods, axes, and picks right onto their Tool Belt—your weapon stays ready for trouble, and your fish and logs slide straight into Resource Pouches so your pack stays light."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Always chop a couple extra oak logs while your hatchet's warm, {playerName}—half go under the skillet and the other half end up as sword hilts, bow staves, or staff shafts up at Bramwell's forge!",
+        replies: [
+          {
+            id: 'pip_chat_kitchen',
+            label: 'Are there bigger kitchens over in Valenhold?',
+            playerLine: "Do mainland towns have brick kitchens like yours?",
+            npcReaction: "Even better! Campfires roast simple catches, brick hearths handle hearty game roasts, and grand indoor taverns let seasoned cooks lay out whole banquets for dungeon runs."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_tut_smith: {
+    afterIntroGreeting: "Bellows are stoked and the anvil's warm, {playerName}. Ready to swing a hammer?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "CLANG! Heh—sorry about the sparks, {playerName}! I'm Bramwell. Master Orin in Valenhold sent me out to Copper Bluff so castaways stop showing up at his smithy waving wet beach sticks.",
+        replies: [
+          {
+            id: 'bramwell_intro_smith',
+            topic: 'weapon',
+            label: "Can I really forge my own weapon right here?",
+            playerLine: "You mean I don't have to keep fighting with this starter stick all the way to Valenhold?",
+            npcReaction: "Not if I have anything to say about it! Crack copper off this bluff, pour clean Bronze Bars in the furnace, and pair 'em with Pip's oak—you'll walk off this terrace carrying a real Bronze Shortsword, Cured Oak Shortbow, or Runed Bronze Staff forged by your own hands."
+          },
+          {
+            id: 'bramwell_intro_rocks',
+            topic: 'armor',
+            label: "What about armor—can Smithing make sets too?",
+            playerLine: "Once I've got a weapon, can I hammer armor at a forge too?",
+            npcReaction: "You bet! By Smithing Lv. 2 you can hammer a full Bronze Pioneer set right here on the bluff—and once you've got your own set on your back, spare pieces you forge for skill XP sell for real coin back in Valenhold!"
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Take a peek inside your Skills guide whenever you hit a new tier, {playerName}—seeing the next alloy or armor set right ahead of you makes every swing of the pickaxe feel twice as sweet.",
+        replies: [
+          {
+            id: 'bramwell_chat_orin',
+            label: "I'll tell Master Orin you're keeping the bluff busy.",
+            playerLine: "When I land in Valenhold, I'll be sure to tell Master Orin you broke me in right.",
+            npcReaction: "Hah—tell him I haven't cracked his spare anvil yet, and watch him light up when he shows you how Starlight Stones temper bronze and iron past +1!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_tut_mystic: {
+    afterIntroGreeting: "The stones are calm, {playerName}. Ready to steep some herbs and wake a rune?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Ah—I heard the ring of Bramwell's hammer all the way down the ridge, {playerName}. Fresh forged bronze suits you! I'm Talia. I tend the mossy arches and old monoliths here in Ruin Glade.",
+        replies: [
+          {
+            id: 'talia_intro_arts',
+            topic: 'arts',
+            label: "How do herbs and runes pair with real forged steel?",
+            playerLine: "Nice to meet you, Talia! Now that I've got real bronze in hand, what do Herblore and Runecrafting add?",
+            npcReaction: "A clean edge wins a duel; a steeped elixir and a pocket of attuned runes win the whole campaign. Elixirs stack right alongside Pip's hot food, and Waystone Runes keep you moving across the mainland without sore boots."
+          },
+          {
+            id: 'talia_intro_ruins',
+            topic: 'ruins',
+            label: "Those beetles and wisps up in the arches look livelier than crabs.",
+            playerLine: "I noticed armored beetles and glowing wisps floating around the north ruins—will they put up a real fight?",
+            npcReaction: "Much livelier than Tidepool slimes! The Starfall Beetles have sturdy shells and the Moss Wisps lob slow arcane bolts—the perfect place to feel how much harder your new bronze hits."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Wild Sunleaf grows wherever sunlight touches old stone, {playerName}—you never even need a tool to pick it. Keep your eyes open along the Valenhold roads once you cross.",
+        replies: [
+          {
+            id: 'talia_chat_runes',
+            label: 'Are there Runic Altars over on the mainland too?',
+            playerLine: "Will I find Runic Altars like yours once I reach Valenhold?",
+            npcReaction: "Right in Valenhold's square and tucked beside ancient stones in Blightwood and Frostpeak! Every time a new monster drops strange gel or spores, bring it to a cauldron—you'll be surprised what brews."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_tut_harbormaster: {
+    afterIntroGreeting: "East wind's still freshening, {playerName}. Ready to settle up with Pinch Cove and sail?",
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: "AHOY, {playerName}! Stand still a second—fresh cloak, gloves, bronze weapon shining off the glare... Bramwell and Talia really did right by you! I'm Harbormaster Voss. That sloop bobbing on the east pier runs straight to Valenhold Haven.",
+        replies: [
+          {
+            id: 'voss_intro_sail',
+            topic: 'sail',
+            label: "What's keeping the boat tied to the pier?",
+            playerLine: "Good to meet you, Harbormaster! She looks ready to cast off—what do I need to do to earn passage?",
+            npcReaction: "One sea chart and one giant nuisance up on the north beach! Big crowned crab we call King Pinch stole my brass sextant out of the bait shack last Tuesday—settle his shell and I'll stamp your charter myself."
+          },
+          {
+            id: 'voss_intro_boss',
+            topic: 'pinch',
+            label: "How tough is this King Pinch crab?",
+            playerLine: "A giant crab wearing a crown? Sounds like a real test for my new bronze weapon!",
+            npcReaction: "Tough enough to crack a wooden stick in two—which is why I'm glad you forged proper bronze! Watch his red Tidal Claw Slam ring, Step clean out of it, and eat one of Pip's Grilled Perch if he clips your ribs."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Catch your breath on the pier anytime, {playerName}—my bandages are free, and once your charter's stamped that sloop sails for Valenhold on your say-so.",
+        replies: [
+          {
+            id: 'voss_chat_tools',
+            label: "Do I keep everything I forged when I sail?",
+            playerLine: "When I board for Valenhold, what stays on the island and what comes with me?",
+            npcReaction: "Every weapon, ring, cloak, meal, potion, and gold piece you earned comes straight aboard! My dockhands only rack Pip and Bramwell's loaned practice tools for the next castaway—Barnaby, Rowan, and Torin on the mainland will outfit you with permanent guild tools."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_dren: {
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warn',
+        text: "Steady boots, {playerName}! You're past Briarwood now—welcome to Goblin Outpost. I'm Scout Captain Dren, holding the northern watchpost while these cutthroats swarm the palisades.",
+        replies: [
+          {
+            id: 'dren_intro_scout',
+            label: "What's beyond this stockade?",
+            playerLine: "Good to meet you, Captain Dren. What lies down that western passage?",
+            npcReaction: "The Sunken Catacombs—miles of flooded crypt corridors packed with Skeleton Swordsmen and Bone Archers. Stock up on potions and check our Outpost Bounty Board before descending!",
+            npcFollowUp: "Once you've cleared the Catacombs and conquered the Abyssal Archlich, an Archlich Phylactery Core can forge fearsome Lv.36 Masterworks back at Orin's Grand Smithy."
+          },
+          {
+            id: 'dren_intro_ready',
+            label: 'Point me at the raiders—I can handle them.',
+            playerLine: "Sounds like my kind of frontier. Where do you need a {classTitle} most?",
+            npcReaction: "Hah—that's the Heartland spirit! Thin out the Goblin Cutthroats around the campfire, then take a warrant off the Outpost Bounty Board right beside me.",
+            npcFollowUp: "Keep an eye on the timber groves too—Elderwood logs along the stockade rim fetch top gold and forge strong Era 2 bows and staves."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Our scouts keep spotting pale lantern-light drifting out of Sunken Catacombs after midnight, {playerName}. You've got guts patrolling this stretch.",
+        replies: [
+          {
+            id: 'dren_chat_cores',
+            label: 'Tell me about the Archlich Phylactery Core.',
+            playerLine: "What makes the Archlich Phylactery Core so prized by Valenhold smiths?",
+            npcReaction: "It channels cold crypt-fire straight through Mithril steel. Bring one plus Mithril bars and Elderwood logs to Orin's Grand Smithy at Smithing Lv.34 for a true Era 2 Masterwork!"
+          },
+          {
+            id: 'dren_chat_route',
+            label: 'Where does the Catacombs tunnel come out?',
+            playerLine: "If I fight all the way west through Sunken Catacombs, where do I emerge?",
+            npcReaction: "Straight into Ashen Ruins, where Vanguard Marshal Kaelen holds the Era 3 warfront against the Orcs and the Emberforged Titan."
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_kaelen: {
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'proud',
+        text: "At last—fresh steel on the Ashen line! I'm Vanguard Marshal Kaelen. Whether you marched south from Valenhold or fought through the Sunken Catacombs, welcome to Ashen Ruins, {playerName}.",
+        replies: [
+          {
+            id: 'kaelen_intro_warfront',
+            label: "What's the situation in Ashen Ruins?",
+            playerLine: "Reporting in, Marshal Kaelen. How bad is the push from Ashen Citadel?",
+            npcReaction: "Orc Marauders and Ember Imps hold the central square, while Crypt Dreadblades and Ashen Golems lock down Ashen Citadel to the south—sealing off the eastern road to Sunscorched Dunes.",
+            npcFollowUp: "Once you're Level 42+, speak to me to spearhead 'March of the Ashen Vanguard'—and check our Shattered Citadel Warboard for daily warfront bounties."
+          },
+          {
+            id: 'kaelen_intro_titan',
+            label: 'I heard an Emberforged Titan stalks these ruins.',
+            playerLine: "Rumors in Valenhold say a molten colossus rises here—is that true?",
+            npcReaction: "Every word of it, {playerName}. When the Emberforged Titan wakes, rally the realm! Its Titan Core—and rare shards from Citadel elites—forge Lv.56 Ashen Sovereign Masterworks at Orin's Foundry.",
+            npcFollowUp: "Grab Mithril ore along the southern rubble and Emberroot herbs for potions before crossing into the Citadel."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "Keep your armor polished and your potions topped up, {playerName}. Ashen Citadel hits harder than anything in the Heartland.",
+        replies: [
+          {
+            id: 'kaelen_chat_dunes',
+            label: "What's waiting past Ashen Citadel?",
+            playerLine: "Once I push through Ashen Citadel's eastern gate, what's on the other side?",
+            npcReaction: "The Sunscorched Dunes—Nomad Sage Zahra's Mirage Oasis! Complete our vanguard push and Lyra in Valenhold will point you straight to her desert expedition."
+          },
+          {
+            id: 'kaelen_chat_gear',
+            label: 'Any tips for gearing up in Era 3?',
+            playerLine: "How should a {classTitle} prepare for Level 50–60 enemies here?",
+            npcReaction: "Claim your 2nd Job at Level 30, complete the Ashen Ruins & Citadel Diary for +10% Boss Drop Luck, and forge an Ashen Sovereign weapon once you secure an Emberforged Titan Core!"
+          }
+        ]
+      }
+    ]
+  },
+
+  npc_ash_watcher: {
+    firstMeeting: [
+      {
+        speaker: 'npc',
+        mood: 'warn',
+        text: "So another champion braves the basalt rim! I'm Ash-Watcher Ignis—chronicler of the Caldera Watch. Few heroes ever make it past Glacier Ridge to stand where you stand, {playerName}.",
+        replies: [
+          {
+            id: 'ignis_intro_core',
+            label: 'What lies inside the Caldera Core to the east?',
+            playerLine: "I've crossed half of Lutik to get here. What's waiting inside Caldera Core?",
+            npcReaction: "Obsidian veins, volcanic ley-lines, and Infernal Behemoths guarding the molten heart of the mountain. Even a seasoned {classTitle} should carry Supreme Potions and hearty Caldera Feasts before stepping east!",
+            npcFollowUp: "Our Caldera Watch Board beside me posts daily volcanic contracts—and completing the Obsidian Caldera Diary unlocks the Mythic Magma Drake mount."
+          },
+          {
+            id: 'ignis_intro_wyrm',
+            label: 'Tell me about the Caldera World Boss.',
+            playerLine: "Does the Caldera Wyrm still circle these lava flows?",
+            npcReaction: "Aye—when the sky glows crimson above the rim, every guild in Valenhold rides here to face it. Keep your dodge ready when its meteor rings light up the stone!",
+            npcFollowUp: "Fish the magma pools for Cinderfish and harvest Emberbloom nearby—those provisions keep even solo vanguard runs alive."
+          }
+        ]
+      }
+    ],
+    casualChat: [
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: "The mountain hums louder every night, {playerName}. You've earned the respect of everyone on the Caldera Watch.",
+        replies: [
+          {
+            id: 'ignis_chat_endgame',
+            label: 'How do I unlock the Mythic Magma Drake?',
+            playerLine: "What does it take to earn the Mythic Magma Drake mount here?",
+            npcReaction: "Complete all three milestones in the Obsidian Caldera Achievement Diary—reach Level 125 with your 2nd Job, slay 15 Caldera foes, and unlock 20 Collection Log entries!"
+          },
+          {
+            id: 'ignis_chat_craft',
+            label: 'What resources are unique to the Caldera?',
+            playerLine: "Are there rare gathering materials I should watch out for on the rim and Core?",
+            npcReaction: "Magma Ore and Emberbloom line the outer rim, while pure Obsidian Ore and Caldera Essence wait inside Caldera Core. Every bit feeds top-tier endgame gear and runes."
+          }
+        ]
+      }
+    ]
+  }
+};
+
+/**
+ * Handcrafted two-sided story, skilling, job, hunt & endgame quest conversations across ALL 30 quests.
+ * Keys:
+ *  - `accept:<questId>` -> played when accepting that quest
+ *  - `stage:<questId>:<stageId>` -> played when advancing/turning in that stage
+ */
+export const QUEST_CONVERSATION_SCRIPTS: Record<string, DialogueBeat[]> = {
+  // === Main Story Ch. 1: Welcome to Valenhold ===
+  'accept:quest_msq_01_valenhold_call': [
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "First morning inside Valenhold's walls, {playerName}? Before you march outside the East Gate, let me point you around the square—meet Vaultkeeper Cedric at the Royal Bank, Clerk Aurelia at the Grand Exchange, and Orin at his Smithy—then we'll send you into Whispering Meadows.",
+      replies: [
+        {
+          id: 'msq1_acc_yes',
+          label: "Sounds smart—who should I meet first?",
+          playerLine: "Good idea, Bram! Better to know where the bank, market, and smithy are before my pack fills up.",
+          npcReaction: "Start up the west lane at Valenhold Royal Bank with Vaultkeeper Cedric—he'll open your 60-slot vault. Swing by Clerk Aurelia and Orin after that, and Orin will send you east into Whispering Meadows!"
+        },
+        {
+          id: 'msq1_acc_ready',
+          label: "Let's meet the town and get to work!",
+          playerLine: "I'm eager to see what Valenhold runs on—lead the way, Bram!",
+          npcReaction: "That's the right stride for a {classTitle}! Drop into Valenhold Royal Bank west of the square to meet Vaultkeeper Cedric, then Aurelia and Orin—won't take five minutes and it'll save you hours later."
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_01_valenhold_call:meet_bram': [
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Glad you stopped by my stall, {playerName}! Every newcomer wants to sprint straight out the East Gate, and half of 'em hobble back ten minutes later wondering where to stash ore or sell extra blades.",
+      replies: [
+        {
+          id: 'msq1_bram_ask',
+          label: "Who around Market Square should I introduce myself to?",
+          playerLine: "Fair point, Bram—who keeps things running inside Valenhold's walls?",
+          npcReaction: "Three folks you'll visit every day: Vaultkeeper Cedric at the Royal Bank up the west lane, Clerk Aurelia at the Grand Exchange across the cobbles, and Orin hammering away inside his Smithy to the north.",
+          npcFollowUp: "Start with Cedric inside the Royal Bank—he's already set aside a 60-slot vault with your name on the ledger!"
+        },
+        {
+          id: 'msq1_bram_bold',
+          label: "I'll say hello around the square—then what's waiting outside?",
+          playerLine: "I'll meet Cedric, Aurelia, and Orin right now—what's stirring past the East Gate once I'm set?",
+          npcReaction: "Emerald Slimes have been creeping right up to our eastern supply posts, and Sister Elara wants fresh cores from Whispering Meadows to figure out why they're acting strange.",
+          npcFollowUp: "Meet Cedric inside the Royal Bank first, swing by Aurelia and Orin so your gear is ready, and Orin will point you straight out the East Gate!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_01_valenhold_call:meet_cedric_bank': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Good day, Vaultkeeper Cedric! Bram sent me up from Market Square—just arrived in Valenhold and getting my bearings."
+    },
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "Ah, {playerName}—Bram did well sending you before your pack burst at the seams! Your 60-slot Royal Vault is keyed and iron-barred. Toss raw ores, fish, herbs, or spare gear in here anytime; nothing inside ever gets scratched, even if a boar sends you limping home.",
+      replies: [
+        {
+          id: 'msq1_cedric_store',
+          label: "Sixty slots will help a ton—who's next on the square?",
+          playerLine: "That's a huge relief—I'll keep my crafting mats safe in here. Where should I head next?",
+          npcReaction: "Step back onto Market Square and greet Clerk Aurelia at the Grand Exchange counter. Once you start forging spare gear or pulling rare catches, her ledger turns extra craftwork straight into gold!"
+        },
+        {
+          id: 'msq1_cedric_pouch',
+          label: "Can I dump all my gathered resources here in one go?",
+          playerLine: "When I come back from fishing or mining runs, is there a fast way to stash everything?",
+          npcReaction: "One tap of 'Deposit Resources' sweeps your fish, timber, ore, and herbs neatly into the vault in half a heartbeat! Now go meet Clerk Aurelia at the Grand Exchange across the cobbles."
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_01_valenhold_call:meet_aurelia_exchange': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Hello Clerk Aurelia! Cedric just unlocked my vault—Bram said I should see how the Grand Exchange works."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Welcome to the Grand Exchange, {playerName}! Every coin in Heartland passes across this counter sooner or later. Forge your best armor once to wear into quests and dungeons—and whenever you craft extra swords, plates, or stacks of cooked food to level your skills, list them right here for other players or sell straight to Bram for clean profit.",
+      replies: [
+        {
+          id: 'msq1_aurelia_market',
+          label: "So skilling and crafting actually pays for itself?",
+          playerLine: "Wait—forging spare Bronze or Iron gear actually earns more gold than selling raw bars?",
+          npcReaction: "Always! Finished blades, shields, and armor sets command far better coin than raw ore—that's how smart smiths fund Starlight Stones and scrolls. Duck into Orin's Smithy north of the square next; he's itching to inspect your weapon!"
+        },
+        {
+          id: 'msq1_aurelia_orin',
+          label: "Got it—I'll go meet Orin in his Smithy next!",
+          playerLine: "Good to know my extra craftwork won't go to waste! Heading up to Orin's Smithy now.",
+          npcReaction: "Tell Orin his bellows are rattling my inkwells again! Once he checks your gear, you'll be ready for the East Gate."
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_01_valenhold_call:meet_orin_smithy': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Master Orin! Bram, Cedric, and Aurelia sent me up—just arrived in Valenhold and ready to see the Smithy."
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "BWAHAHA! Come in out of the breeze, {playerName}! Let me get a look at what you're carrying. My anvil right here forges Bronze Pioneer and Heartland steel—and once you pull Starlight Stones from quests or bounties, my Starlight Forge tempers your favorite pieces all the way to +10.",
+      replies: [
+        {
+          id: 'msq1_orin_gate',
+          label: "I'm ready to test my gear outside the East Gate!",
+          playerLine: "Now I know the bank, market, and smithy inside out—where's the trouble Bram mentioned?",
+          npcReaction: "Right past the East Gate in Whispering Meadows! Put down 15 Emerald Slimes to clear the wagon road, scoop up 6 Meadow Slime Cores into your Quest Bag, and carry them straight to Sister Elara by the Sanctuary Fountain.",
+          npcFollowUp: "Oh—and once you hit Level 4, come right back into my smithy! I'll put you to work mining Ironpeak copper and forging real mainland upgrades for Briarwood."
+        },
+        {
+          id: 'msq1_orin_forge',
+          label: "Can I use your forge whenever I gather mainland ore?",
+          playerLine: "So anytime I haul Copper or Iron back from the hills, I can smelt and forge right here?",
+          npcReaction: "Door's open day and night, {classTitle}! Forge your own set to wear, hammer extras to sell for gold, and bring Starlight Stones to temper what you keep.",
+          npcFollowUp: "Now march east into Whispering Meadows, clear 15 Emerald Slimes, and carry 6 Meadow Slime Cores back to Sister Elara by the Fountain! (And grab the Slime Tide Cleanup warrant off the Plaza Quest Board if you want double payout!)"
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_01_valenhold_call:deliver_gel_elara': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Sister Elara! I met the folks around the square, cleared 15 Emerald Slimes out in Whispering Meadows, and brought you 6 fresh Meadow Slime Cores."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Bless you, {playerName}... wait. Hold one of those six cores up to the fountain light. Do you see that pale violet vein pulsing inside the gel? Meadow slimes are supposed to glow pure leaf-green.",
+      replies: [
+        {
+          id: 'msq1_elara_glad',
+          label: 'Violet? What could be souring the slimes?',
+          playerLine: "Now that you mention it, those cores felt ice-cold when I picked them up. What's causing it?",
+          npcReaction: "That's what worries me—slimes drink straight from the valley's springs. If the groundwater is turning cold and strange, Valenhold's food, timber, and mines might be feeling it too.",
+          npcFollowUp: "Take this Valenhold Cloak and potions as thanks for guarding the gate. Catch your breath, then speak with me again—I need someone sharp to survey Mirrorlake, Whisperwood, and Ironpeak."
+        },
+        {
+          id: 'msq1_elara_next',
+          label: "Whatever's out there, I'm ready to track it down.",
+          playerLine: "Those slimes were jumpy, too—like something underground spooked them. Point me where to look next!",
+          npcReaction: "Spoken like a true {classTitle}! Wear this Valenhold Cloak with pride, and speak with me right away for Chapter 2—we need to check in with Barnaby, Rowan, and Torin before the valley's supplies sour."
+        }
+      ]
+    }
+  ],
+
+  // === Main Story Ch. 2: Tools of the Realm (The Hollow Pulse Survey) ===
+  'accept:quest_msq_02_tools_of_trade': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "I tested those six Meadow Slime Cores in pure sanctuary water, {playerName}. The violet glow didn't fade—it drifted straight to the bottom like cold ash. Something beneath the Heartland is stirring.",
+      replies: [
+        {
+          id: 'msq2_accept_yes',
+          label: "I'll check the lake, forest, and quarry myself.",
+          playerLine: "If the valley's water and earth are turning strange, Valenhold needs eyes out there right now. Where do I start?",
+          npcReaction: "Take my sealed field survey west to Old Barnaby at Mirrorlake Shores first. If the lake's turning sour, Barnaby will have spotted it in his morning nets.",
+          npcFollowUp: "From there, follow the trail north to Forester Rowan in Whisperwood and west to Master Miner Torin in Ironpeak Quarry—and don't just listen; put a real rod, hatchet, and pickaxe to the test!"
+        },
+        {
+          id: 'msq2_accept_craft',
+          label: 'Wait—could whatever spooked the slimes hit Valenhold?',
+          playerLine: "Think whatever's waking up underground could threaten the town gates?",
+          npcReaction: "Bram and Orin fear it might—which is why Valenhold needs fresh rations from Mirrorlake, sound oak beams from Whisperwood, and live copper ore from Ironpeak tested in Orin's furnace.",
+          npcFollowUp: "Start west at Mirrorlake Shores with Old Barnaby—hand him my sealed survey and see what he's pulled out of the water!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_02_tools_of_trade:meet_barnaby': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Barnaby! Sister Elara sent me over from Valenhold with her field survey—the slime cores outside the East Gate are glowing cold-violet, and she thinks the valley's water is souring."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "...Cold-violet, you say? Step closer to the pier planks, {playerName}. Last night my deep western nets came up coated in freezing silver silt—and half the perch in the cove bolted straight into the shallows!",
+      replies: [
+        {
+          id: 'msq2_barnaby_safe',
+          label: 'Are the shallow fish still safe to feed Valenhold?',
+          playerLine: "If Valenhold's watchmen are eating Mirrorlake fish, we need to know right now whether the shallow shoals are clean!",
+          npcReaction: "Aye—a {classTitle} who thinks about the whole town, not just swinging steel! No sense guessing from the grass when the water's right at our boots.",
+          npcFollowUp: "Duck inside Barnaby's Boathouse right behind me and talk to young Finn. He jarred a scoop of that freezing silt on his workbench and hung my spare Driftwood Rod right beside the stove!"
+        },
+        {
+          id: 'msq2_barnaby_cast',
+          label: "Hand me a rod—let's pull a live catch right now!",
+          playerLine: "Don't just tell me about the shoals, Barnaby—lend me a rod and let's pull a live perch off this pier and inspect it!",
+          npcReaction: "Hah! Now THAT'S the grit I was hoping Elara sent me! I like someone who tests the water with their own hands instead of listening to an old man ramble.",
+          npcFollowUp: "Step right through that door behind me into Barnaby's Boathouse—young Finn will show you the icy silt jar and hand over my spare Driftwood Casting Rod!"
+        }
+      ]
+    },
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Got it—I'll head inside Barnaby's Boathouse, check the silt jar with Finn, grab your Driftwood Rod, and bring a live catch right back to you!"
+    }
+  ],
+  'stage:quest_msq_02_tools_of_trade:visit_finn_boathouse': [
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "Hey—you must be {playerName}! Barnaby hollered through the shutter that you're checking on the lake. Look over at my workbench—I set that silver silt right beside the stove an hour ago and it STILL hasn't thawed!",
+      replies: [
+        {
+          id: 'msq2_finn_silt',
+          label: 'Inspect the frosty silt jar—what does it smell like?',
+          playerLine: "Whoa... it's frost-cold even next to the brazier. Smells faintly like wet iron and dead chimney ash.",
+          npcReaction: "Right?! I've worked these piers since I was knee-high and Mirrorlake's NEVER smelled like forge ash! Whatever's stirring, it drifted straight down from the northern ridge stream.",
+          npcFollowUp: "Here—Barnaby told me to press his spare Driftwood Rod straight into your hands. Fresh waxed line, brass eyelets—I'll clip it right onto your Tool Belt so it draws automatically!"
+        },
+        {
+          id: 'msq2_finn_rod',
+          label: "Seal that jar for Elara—hand me Barnaby's rod!",
+          playerLine: "Keep that silt sealed tight for Sister Elara! Hand me Barnaby's spare rod and I'll test the live shoals off the pier.",
+          npcReaction: "Already waxed the line and checked the knots for you! Here—take Barnaby's Driftwood Rod. I'll clip it straight onto your Tool Belt so you don't even have to unequip your weapon!",
+          npcFollowUp: "Step right back outside onto the East Pier, tap the shimmering Rod Pool, and haul up a live fish for Barnaby to check!"
+        }
+      ]
+    },
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Nice balance on this rod! I'm heading back out onto Mirrorlake Pier to pull up a live catch right now."
+    }
+  ],
+  'stage:quest_msq_02_tools_of_trade:report_barnaby_catch': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Got one, Barnaby! Pulled a fresh catch straight off your East Pier with the Driftwood Rod—take a look at the gills."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Bright crimson gills, clear eyes, tight silver scales—hah! Thank the tides, {playerName}! The shallow shoals are clean as spring snow. Valenhold's watchmen won't miss a hot meal tonight!",
+      replies: [
+        {
+          id: 'msq2_barnaby_where',
+          label: 'Then where did that icy ash-silt come from?',
+          playerLine: "If the shallows are clean, then that cold ash-silt Finn jarred had to wash in from upstream.",
+          npcReaction: "Sharp as a fillet knife! Mirrorlake's northern feeder creek cuts straight down through Whisperwood Grove. Keep that Driftwood Rod clipped to your belt—you've got real angler's hands!",
+          npcFollowUp: "Hurry north-east to Whisperwood Grove and warn Forester Rowan what's drifting in the water—and swing back anytime for Line & Lure when you want my full tackle shop of nets, fly rods, and spears!"
+        },
+        {
+          id: 'msq2_barnaby_rod',
+          label: 'Glad the lake is safe—mind if I keep the rod?',
+          playerLine: "Good to hear town rations are safe! Mind if I hold onto this Driftwood Rod?",
+          npcReaction: "It's yours, {playerName}! Any hero who pulls a clean catch on their first cast earns the ash. (Come back for Line & Lure whenever you want to unlock nets, fly rods, spears, and deeper gear!)",
+          npcFollowUp: "Now run north-east to Forester Rowan in Whisperwood Grove—that icy silt washed straight down out of his woods!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_02_tools_of_trade:meet_rowan': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Forester Rowan! Old Barnaby sent me up from Mirrorlake—freezing ash-silt washed down from your northern stream and coated his deep nets."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "So I wasn't imagining it... Look up along the northern creek, {playerName}. Three healthy oaks went pale-barked overnight, and agitated beasts have been crawling into the Mossy Tree Hollow up on the ridge.",
+      replies: [
+        {
+          id: 'msq2_rowan_axe',
+          label: 'Valenhold needs solid East Gate beams—hand me an axe.',
+          playerLine: "If trouble is creeping toward Valenhold, Bram needs strong oak timber for the East Gate. Lend me a hatchet and let's test the trees here!",
+          npcReaction: "Spoken like someone who actually gets splinters under their nails! Take my spare Field Hatchet—I'll clip it straight onto your Tool Belt.",
+          npcFollowUp: "Step over to one of the sunlit Oak Trees in this southern clearing and fell 2 fresh Oak Logs. If the heartwood splits rich and golden, the blight hasn't touched the south glade!"
+        },
+        {
+          id: 'msq2_rowan_blight',
+          label: 'Is the southern grove still healthy enough to fell?',
+          playerLine: "Has that cold ash-blight reached the southern clearing yet, or is the timber here still sound?",
+          npcReaction: "Only one honest way to know a tree—open its grain with real iron! Here, clip my Field Hatchet onto your Tool Belt.",
+          npcFollowUp: "Walk up to an Oak Tree right around camp and split 2 fresh Oak Logs for me—bring 'em back and we'll read the rings together!"
+        }
+      ]
+    },
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Feels solid in the grip! Let me step over to those Oaks and bring back two clean cuts."
+    }
+  ],
+  'stage:quest_msq_02_tools_of_trade:report_rowan_timber': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Here you go, Rowan—two fresh Oak Logs straight off the southern glade. How's the grain look?"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Sweet sap, tight golden rings, not a trace of ash-rot! Hah—that's pure Heartland oak, {playerName}! I'll haul a wagonload down to Valenhold's East Gate before sundown.",
+      replies: [
+        {
+          id: 'msq2_rowan_roots',
+          label: 'So the chill is coming from even further upriver?',
+          playerLine: "If the southern glade is clean, the cold ash has to be welling up from the headwaters beneath the northern ridge.",
+          npcReaction: "Dead right—and Master Miner Torin's shafts in Ironpeak Quarry cut straight underneath those headwaters! Keep that Field Hatchet clipped to your belt (and ask me about The Woodsman's Edge anytime for guild axes).",
+          npcFollowUp: "Follow the ravine trail west out of Whisperwood straight into Ironpeak Quarry and ask Torin if the bedrock itself is shaking!"
+        },
+        {
+          id: 'msq2_rowan_torin',
+          label: "I'll head west to Ironpeak Quarry and check with Torin.",
+          playerLine: "Sounds like Master Miner Torin is closest to whatever's pulsing underground—I'll head to Ironpeak right now.",
+          npcReaction: "Take that Field Hatchet with my blessing—and swing back for The Woodsman's Edge whenever you want heavier axes for Silver Birch and Ancient Elderwood. Tell Torin I said watch his ceiling beams!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_02_tools_of_trade:meet_torin': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Master Torin! I've been tracking a strange trail for Sister Elara—violet slime cores in the Meadows, icy ash-silt in Mirrorlake, and gray creek roots in Whisperwood."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "By the Mountain Forge, I KNEW it wasn't just my old knees! Every dusk a low rumble rolls right through this quarry floor—cracked open Old Prospector Durn's drift up on the north ledge, too!",
+      replies: [
+        {
+          id: 'msq2_torin_pick',
+          label: "Lend me a pickaxe—I'll chip a live copper seam for Orin.",
+          playerLine: "Orin needs live ore straight from the rock to see what's coursing through the valley. Hand me a pickaxe!",
+          npcReaction: "Hah! Finally a {classTitle} who'd rather strike live stone than carry dusty courier papers! Here—clip my Prospector Pick right onto your Tool Belt.",
+          npcFollowUp: "Head down the ramp to any Copper Seam and chip out 2 fresh Copper Ore. Watch closely when the rock splits—you'll see pale violet sparks dancing right inside the vein!"
+        },
+        {
+          id: 'msq2_torin_rumble',
+          label: 'What could make the whole quarry bedrock hum?',
+          playerLine: "A rumble strong enough to cave open a drift and chill a lake... what's down beneath Ironpeak?",
+          npcReaction: "Ancient stone—older than Valenhold's walls, running east all the way under the Sunken Catacombs! Don't take my word for it, {playerName}—clip my Prospector Pick onto your Tool Belt.",
+          npcFollowUp: "Strike a Copper Seam down the ramp and mine 2 fresh Copper Ore. Bring 'em up to the light and see what's threading through the metal!"
+        }
+      ]
+    },
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Pickaxe is belted—I'm heading down to the Copper Seams right now to see those sparks for myself."
+    }
+  ],
+  'stage:quest_msq_02_tools_of_trade:report_torin_ore': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Torin—look at these two chunks of Copper Ore I just pulled off the vein! Pale violet threads are shimmering right inside the raw copper!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Hoo-boy... cold to the touch, just like Barnaby's silt and Elara's slime cores! That ain't natural copper luster, {playerName}—something ancient is bleeding power straight through our bedrock.",
+      replies: [
+        {
+          id: 'msq2_torin_orin',
+          label: 'Orin needs to test this live ore in his furnace!',
+          playerLine: "If anyone in Valenhold can read metal under heat, it's Orin the Forgemaster. Wrap that chunk up—I'll run it straight to his smithy!",
+          npcReaction: "Already wrapped tight in oilcloth so the spark stays live! Keep my Prospector Pick on your belt—and come back for Pick & Spark anytime you want Ironpeak Guild pickaxes for Iron and Silver.",
+          npcFollowUp: "Run this Ironpeak Ore Sample straight inside Orin's Smithy in Valenhold Haven!"
+        },
+        {
+          id: 'msq2_torin_gear',
+          label: 'Can a smith even forge metal touched by that glow?',
+          playerLine: "Wait—is violet-veined ore ruined, or can Orin actually temper it?",
+          npcReaction: "Only one dwarf-trained smith in the valley can answer that! Take this wrapped Ironpeak Ore Sample straight to Orin's Smithy—and keep that Prospector Pick clipped to your belt, rookie. You earned it!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_02_tools_of_trade:deliver_sample_orin': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Orin! I fished Mirrorlake with Barnaby, split oak for Rowan, and just mined this violet-veined Copper Ore from Ironpeak Quarry for Torin—toss it in the coals!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "*HSSSSS!* ...Stand back, {playerName}! Did you see that silver-violet flare before it cooled?! Look at the metal left in the tongs—hard as tempered star-iron, humming like a bell.",
+      replies: [
+        {
+          id: 'msq2_orin_ready',
+          label: "What's causing that pulse beneath the valley?",
+          playerLine: "Slimes turning violet, icy silt in Mirrorlake, tremors in Ironpeak—Orin, what IS waking up under Valenhold?",
+          npcReaction: "Crypt-resonance. The sealed heartstone deep beneath the Sunken Catacombs hasn't pulsed like this in fifty years—and every wild wolf, spider, and goblin east in Briarwood is feeling the tremor!",
+          npcFollowUp: "Take these 3 Starlight Stones and Barnaby's smoked rations. Catch your breath, then speak with me for Chapter 3—we're tempering your steel before you march east into Briarwood Thicket!"
+        },
+        {
+          id: 'msq2_orin_thanks',
+          label: 'At least we have the lake, timber, and steel ready.',
+          playerLine: "Barnaby's shallows are clean, Rowan's oak beams are solid, and I've got rod, axe, and pickaxe on my belt—let's sharpen my blade next!",
+          npcReaction: "That's the backbone of a real Valenhold defender! Whatever's waking beneath the Sunken Catacombs is already driving the Briarwood beasts mad.",
+          npcFollowUp: "Take these 3 Starlight Stones and rations—talk to me again whenever you're ready for Chapter 3 so we temper your gear at my anvil!"
+        }
+      ]
+    }
+  ],
+
+  // === Main Story Ch. 3: Forge & Fang ===
+  'accept:quest_msq_03_forge_and_fang': [
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "That Crypt-resonance we pulled out of Torin's ore is already driving the Timber Wolves and Briar Spiders in Briarwood Thicket wild, {playerName}. Before you step past Whispering Meadows, use those Starlight Stones at my anvil to temper any weapon or armor +1.",
+      replies: [
+        {
+          id: 'msq3_accept_go',
+          label: "I'll temper my gear and push into Briarwood!",
+          playerLine: "Let's fire up the Starlight Forge—once my steel's tempered, I'll head east into Briarwood Thicket!",
+          npcReaction: "Hah! Hammer one piece to +1, drive back 25 frenzied beasts in Briarwood Thicket, and report straight to Vex the Slayer Master in Valenhold's East Square—he's been tracking what's riling them up!"
+        },
+        {
+          id: 'msq3_accept_warn',
+          label: 'What beasts are waiting past Whispering Meadows?',
+          playerLine: "What's waiting for me once I cross into Briarwood Thicket?",
+          npcReaction: "Web-slinging Briar Spiders, snarling Timber Wolves, and towering Briar Brutes—driven frantic by that underground hum. Temper your gear +1 first, thin out 25 of them, and report to Vex!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_03_forge_and_fang:report_vex': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Vex! Orin sent me—I tempered my steel at his forge and cleared 25 frenzied beasts out of Briarwood Thicket."
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Twenty-five beasts in the brambles and barely a scratch—just a few spider threads on your cloak. Not bad at all, {playerName}. That Starlight temper held true.",
+      replies: [
+        {
+          id: 'msq3_vex_next',
+          label: 'The wolves looked spooked—is something pushing them east?',
+          playerLine: "Those wolves weren't hunting normally—they were fleeing from deeper down the road. Did your scouts spot who's stirring the woods?",
+          npcReaction: "Sharp instincts. Goblin raiders have fortified an outpost south of Briarwood—they're raiding Valenhold's supply trains AND digging straight toward the Sunken Catacombs!",
+          npcFollowUp: "Take this 60% Weapon Scroll and Starlight Stones. Visit your Class Master for your 1st Job Trial at Lv. 10, and return to me at Lv. 20 when you're ready to smash the Goblin Outpost!"
+        },
+        {
+          id: 'msq3_vex_ready',
+          label: 'Point me at the next lead!',
+          playerLine: "I'm warmed up now, Vex—where does the trail lead past Briarwood?",
+          npcReaction: "Goblin Raiders have fortified an outpost past the thicket and they're digging straight toward the Sunken Catacombs. Take your reward, earn your 1st Job Trial, and come back for Chapter 4!"
+        }
+      ]
+    }
+  ],
+
+  // === Main Story Ch. 4: The Goblin Front ===
+  'accept:quest_msq_04_goblin_front': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Listen up, {playerName}. Goblin Footmen and Raiders hijacked Bram's eastern supply wagons and hauled them back to the Goblin Outpost—my scouts swear they're stockpiling powder to blast open the old Catacomb seal.",
+      replies: [
+        {
+          id: 'msq4_accept_go',
+          label: "I'll smash their line and reclaim Bram's crates!",
+          playerLine: "No goblin warband loots Valenhold or cracks open a sealed crypt on my watch—I'm marching on the Outpost!",
+          npcReaction: "Keep moving when their Raiders throw daggers, cut down 35 raiders, and haul those 6 Valenhold Supply Crates straight back to Bram in Market Square!"
+        },
+        {
+          id: 'msq4_accept_prep',
+          label: 'Any tactical advice for storming the Outpost?',
+          playerLine: "Do they fight in packs at the Goblin Outpost?",
+          npcReaction: "They try! Pull a couple at a time, Step-dodge their ranged daggers, and bring cooked Mirrorlake food to stay topped off. Cut through 35 raiders and haul 6 Supply Crates back to Bram!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_04_goblin_front:deliver_crates_bram': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Bram! Broke the Goblin Outpost line and hauled back all 6 Valenhold Supply Crates—not a single barrel missing!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "By the Seven Stars—you actually brought 'em back intact, {playerName}! Wait... look at the chalk symbols the goblins scratched onto the lids. That's the seal of the Moonlit Crypt!",
+      replies: [
+        {
+          id: 'msq4_bram_crypt',
+          label: 'The goblins were panicking about undead rising...',
+          playerLine: "I overheard their raiders panicking about skeletons pouring out of the Sunken Catacombs—the tremor we traced in Ironpeak came from down there!",
+          npcReaction: "Everything connects—the violet slimes, Barnaby's cold silt, Torin's trembling quarry! Lyra the Gatekeeper by the North Gate has been waiting for a proven {classTitle} to enter the Moonlit Crypt. Go see her for Chapter 5!"
+        },
+        {
+          id: 'msq4_bram_reward',
+          label: 'Time to end whatever is pulsing beneath Valenhold.',
+          playerLine: "Glad Market Square is stocked again, Bram—now I'm going to finish what started at the East Gate!",
+          npcReaction: "Take your reward with all of Valenhold's gratitude—Lyra the Gatekeeper is waiting at the North Gate to lead you into the Moonlit Crypt Expedition!"
+        }
+      ]
+    }
+  ],
+
+  // === Main Story Ch. 5: Moonlit Crypt Expedition ===
+  'accept:quest_msq_05_crypt_expedition': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Bram told me you traced the tremor from Mirrorlake all the way to the Goblin Outpost, {playerName}. The source lies right beneath our boots: the restless dead of Sunken Catacombs and Lutik's Crypt Warden waking inside the Moonlit Crypt.",
+      replies: [
+        {
+          id: 'msq5_accept_bold',
+          label: "I'll silence the Crypt Warden and quiet the valley!",
+          playerLine: "Point me down into the Catacombs and the Moonlit Crypt—I'll put the Crypt Warden back to rest!",
+          npcReaction: "That's the courage Valenhold needs! Push back the undead in Sunken Catacombs, then step through my Party Quest gate—solo or with allies—and bring down the Crypt Warden!"
+        },
+        {
+          id: 'msq5_accept_solo',
+          label: 'Should I bring allies into the Moonlit Crypt?',
+          playerLine: "Do I need a party for the Moonlit Crypt, or can I brave the Warden myself?",
+          npcReaction: "Either works! Allies make the crypt halls faster and livelier, or a well-tempered solo {classTitle} stocked with Mirrorlake rations and elixirs can conquer it too. Return to me once the Warden falls!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_05_crypt_expedition:report_lyra_msq': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Lyra—the Sunken Catacombs are pushed back, and Lutik's Crypt Warden has fallen! The hollow rumble beneath the stone finally stopped."
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Can you feel it, {playerName}? Even the breeze off Mirrorlake feels warm again! You arrived as a stranger from Starfall Isle and just saved the entire Heartland!",
+      replies: [
+        {
+          id: 'msq5_lyra_next',
+          label: 'Where does the road lead beyond the Heartland?',
+          playerLine: "Valenhold is safe—what other frontiers across Lutik need a blade like mine?",
+          npcReaction: "The Ashen Ruins, Sunscorched Dunes, Frostpeak Citadel, and deeper realms beyond—every frontier has its own storms waiting. Take your Crypt Expedition rewards, Champion of Valenhold!"
+        },
+        {
+          id: 'msq5_lyra_thanks',
+          label: "I couldn't have done it without the whole town.",
+          playerLine: "Elara, Barnaby, Finn, Rowan, Torin, Orin, Vex—every clue came from them.",
+          npcReaction: "And now your name stands right beside theirs in Valenhold's chronicles, {playerName}. Wear your victory proudly—your legend across Lutik has only just begun!"
+        }
+      ]
+    }
+  ],
+
+  // === Skilling Quest 1: Line & Lure (Old Barnaby + Bram) ===
+  'accept:quest_line_and_lure': [
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "Thinking of wetting a line on Mirrorlake, {playerName}? I'd rig you a pole right now, except Emerald Slimes crept onto my drying rack last night and gulped down half my brass spoons—and my last spool of linen went brittle in the cold.",
+      replies: [
+        {
+          id: 'lure_accept_eager',
+          label: "I'll dig your lures back out and grab fresh line.",
+          playerLine: "Leave it to me, Barnaby—I'll thin out the slimes for your brass spoons and pick up fresh twine.",
+          npcReaction: "Hah—now that's an angler's spirit! Thin out a dozen Emerald Slimes over in Whispering Meadows until you turn up my brass lures.",
+          npcFollowUp: "Once you've got 'em, swing past Bram in Market Square for a spool of waxed twine, then bring the lot back to the pier and I'll string your first Ash Fishing Pole!"
+        },
+        {
+          id: 'lure_accept_where',
+          label: 'Where did those slimes haul your tackle off to?',
+          playerLine: "Where should I look for those slimes, and who stocks proper waxed twine?",
+          npcReaction: "East out of Valenhold—the damp meadows right past the gate are thick with Emerald Slimes. Clear a dozen of 'em and you'll have my brass spoons clinking in your pouch.",
+          npcFollowUp: "Then ask Bram the Quartermaster for waxed twine and hurry back to Mirrorlake. Your Ash Fishing Pole will be waiting!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_line_and_lure:bram_line': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Hey Bram! Dug Barnaby's brass spoons out of the meadow slimes—he needs a spool of your waxed twine."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Barnaby lost another rig? Haha—typical old sea dog! Here, {playerName}, take a fresh coil of waxed flax on the house.",
+      replies: [
+        {
+          id: 'lure_bram_thanks',
+          label: "Thanks, Bram! I'll run this back to the lake.",
+          playerLine: "Much appreciated, Bram—I'll bring this straight back to Mirrorlake.",
+          npcReaction: "Tell Barnaby to save me a grilled Silver Perch when your bobber dips! Good luck on your first cast, {playerName}!"
+        },
+        {
+          id: 'lure_bram_joke',
+          label: "He swears it was a lake monster that snapped his line.",
+          playerLine: "Barnaby swears some giant lake fish snapped his old spool!",
+          npcReaction: "Hah! Every angler's favorite excuse. Run this twine back to him at Mirrorlake so he can string your Ash Fishing Pole!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_line_and_lure:barnaby_return': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Back again, Barnaby! Polished brass spoons and a fresh coil of Bram's waxed twine."
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "By the tides—both spoons gleaming and Bram's best flax! Give me a heartbeat to whip the knot... there! This Ash Fishing Pole is yours, {playerName}!",
+      replies: [
+        {
+          id: 'lure_done_cast',
+          label: "Can't wait to cast my first line!",
+          playerLine: "Feels balanced already—thanks, Barnaby! I'm heading straight for the pier!",
+          npcReaction: "Clip it straight to your Tool Belt and tap any Rod Pool—and my angling gear is wide open whenever you're ready for nets, fly rods, or spears!"
+        },
+        {
+          id: 'lure_done_tips',
+          label: 'Any tips for reading the lake?',
+          playerLine: "Any veteran tips before I cast off Mirrorlake Pier?",
+          npcReaction: "Watch the ripples—shallow shoals take Rods or Nets right at Lv.1, while deeper Fly Eddies and Spear Dropoffs wait until your Fishing level climbs!"
+        }
+      ]
+    }
+  ],
+
+  // === Skilling Quest 2: The Woodsman's Edge (Forester Rowan + Orin) ===
+  'accept:quest_woodsmans_edge': [
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "You can spot a green lumberjack a mile off by the blisters on his palms, {playerName}. Whisperwood oak splits bargain-bin iron clean in two—if you want a true Timber Guild hatchet, let's build yours the old way.",
+      replies: [
+        {
+          id: 'wood_accept_go',
+          label: "I'll head down to Orin's Smithy first.",
+          playerLine: "Fair enough, Rowan—I'll go ask Orin to quench a proper iron wedge.",
+          npcReaction: "Good instincts. Drop into Orin's Smithy in Valenhold and tell him Rowan sent you for one of his seasoned wedges—he knows the exact bevel I cut with."
+        },
+        {
+          id: 'wood_accept_why',
+          label: 'What makes a Timber Guild hatchet special?',
+          playerLine: "What sets a Timber Guild hatchet apart from a store-bought axe?",
+          npcReaction: "Temper and grip. A heavy wedge from Orin bites clean into hardwood, and a proper braided wrap keeps the ash haft from twisting when rain hits the bark. Go see Orin first!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_woodsmans_edge:orin_head': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Master Orin! Forester Rowan sent me down from Whisperwood for one of his seasoned iron hatchet wedges."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Rowan's breaking in a new hand? Hah—good thing I left a wedge cooling in the quench oil. Take it, {playerName}, though bare ash turns slick as soap in wet timber.",
+      replies: [
+        {
+          id: 'wood_orin_go',
+          label: 'What does Rowan wrap his handles with?',
+          playerLine: "What should I bring Rowan to wrap the ash handle?",
+          npcReaction: "Briar Spider Silk—nothing grips wet wood like it, and bowyers and anglers fight over every spare spool too. Pull 6 spools off the Briar Spiders out in the bramble woods and take them straight to Rowan."
+        },
+        {
+          id: 'wood_orin_ready',
+          label: "I'll track down Briar Spider Silk and bring it to Rowan.",
+          playerLine: "Briar Spider Silk for the wrap—got it. I'll gather 6 spools and bring the lot back to Whisperwood.",
+          npcReaction: "Smart hunter! Hold onto any extra spools you pick up, {playerName}—they string oak bows, line fishing rods, and stitch fine hunting leather at my anvil."
+        }
+      ]
+    }
+  ],
+  'stage:quest_woodsmans_edge:rowan_return': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Got Orin's tempered wedge and 6 fresh spools of Briar Spider Silk for the handle wrap, Rowan!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Now THAT is silk worth its weight in steel—tacky in a downpour and tough as braided sinew! One tight whip-wrap... feel that balance, {playerName}. This Iron Hatchet is yours!",
+      replies: [
+        {
+          id: 'wood_done_chop',
+          label: "Feels solid—time to fell some Whisperwood oak!",
+          playerLine: "Sits in the hand like it was carved for me—thanks, Rowan!",
+          npcReaction: "Start on the Oak Trees until your swing steadies, then work up to Silver Birch at Lv.12 and Weeping Willows at Lv.25. Welcome to the Timber Guild!"
+        },
+        {
+          id: 'wood_done_use',
+          label: 'What else can I do with extra Spider Silk and logs?',
+          playerLine: "I noticed Spider Silk drops pretty regularly—what else should I save it and my logs for?",
+          npcReaction: "Everything! Silk + Oak strings your first Silkstrung Bow, Silk + Birch builds Riverwood & Fly Rods, and spare spools stitch Briarstalker gear or brew Venomguard Elixirs!"
+        }
+      ]
+    }
+  ],
+
+  // === Skilling Quest 3: Pick & Spark (Master Miner Torin + Orin) ===
+  'accept:quest_pick_and_spark': [
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "Got a taste for Ironpeak stone, {playerName}? A stubborn iron shelf sheared two of my spare picks clean off the haft this week. Help me outfit a fresh bronze head and hide-bound grip, and the pickaxe is yours.",
+      replies: [
+        {
+          id: 'pick_accept_go',
+          label: "I'll visit Orin's Smithy for the bronze head.",
+          playerLine: "Count me in, Torin—I'll head down to Valenhold and ask Orin for a heavy bronze pick head.",
+          npcReaction: "Grand! Orin keeps his hearth roaring inside Orin's Smithy south of here—tell him Torin needs his thick quarry pour."
+        },
+        {
+          id: 'pick_accept_ore',
+          label: 'What veins run through Ironpeak Quarry?',
+          playerLine: "What kind of ore can I pull out of these quarry terraces?",
+          npcReaction: "Copper seams right at Lv.1, deep Iron veins at Lv.12, Mithril lodes at Lv.30, and luminous Starlight crystal far down the road. Go see Orin first and we'll get you swinging."
+        }
+      ]
+    }
+  ],
+  'stage:quest_pick_and_spark:orin_pickhead': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Orin! Master Miner Torin sheared another pick on the quarry shelves and asked for your heavy bronze head."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Haha—Torin swings like an avalanche! Good thing I cast his heads double-thick. Take this bronze wedge, {playerName}—just bring him 5 Timberwolf Pelts from Briarwood Thicket so the shock won't rattle the hickory haft apart.",
+      replies: [
+        {
+          id: 'pick_orin_go',
+          label: "I'll gather 5 Timberwolf Pelts and head back to Torin.",
+          playerLine: "Five Timberwolf Pelts for the shock-wrap, then back up to Ironpeak Quarry—on it!",
+          npcReaction: "Watch their flank out in Briarwood, and save any spare pelts you haul home—they tailor straight into Timberwolf Cloaks and Briarstalker armor at my anvil!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_pick_and_spark:torin_return': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Back from Briarwood, Torin—here's Orin's heavy bronze head and 5 thick Timberwolf Pelts for the grip!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Thick winter pelts and Orin's stoutest pour—sturdy as mountain granite! One swing of this Bronze Pickaxe and those copper seams will sing, {playerName}. Welcome to Ironpeak!",
+      replies: [
+        {
+          id: 'pick_done_mine',
+          label: "Time to crack some copper seams and smelt bars!",
+          playerLine: "Can't wait to swing this on the copper seams and fire up the smelter!",
+          npcReaction: "Smelt your ore at my Blast Smelter and forge starter blades at the Quarry Anvil—and my upgraded Iron, Mithril, and Starlight picks wait in my shop as your Mining climbs!"
+        }
+      ]
+    }
+  ],
+
+  // === Skilling Quest 4: Apothecary's Mortar (Bram) ===
+  'accept:quest_herbalist_mortar': [
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Our apothecary cauldron by the Sanctuary is simmering again, {playerName}! Wild Sunleaf Herbs grow right around Valenhold and Whispering Meadows. Want to learn how to brew real battle elixirs?",
+      replies: [
+        {
+          id: 'herb_accept_go',
+          label: "Sure! What do I need to gather and brew?",
+          playerLine: "Count me in, Bram—what herbs do I forage, and what am I brewing?",
+          npcReaction: "Forage 2 Sunleaf Herbs from the bright green herb patches nearby, then head to the Alchemy Cauldron by Sister Elara's Sanctuary and brew an Elixir of Might!"
+        },
+        {
+          id: 'herb_accept_buff',
+          label: 'Do Herblore elixirs really help in combat?',
+          playerLine: "Are brewed elixirs strong enough to make a difference against bosses?",
+          npcReaction: "Huge difference! Attack power, XP boosts, boss defenses—every top raider carries elixirs. Forage 2 Sunleaf Herbs, brew an Elixir of Might at the cauldron, and bring it back to show me!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_herbalist_mortar:bram_return': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "All brewed, Bram—one steaming Elixir of Might straight from the Sanctuary cauldron!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Look at that golden shimmer—clean steep, zero sediment! You've got real apothecary hands, {playerName}. Take these Elixirs of the Scholar (+25% All XP!) on the house!",
+      replies: [
+        {
+          id: 'herb_done_thanks',
+          label: 'Awesome—these XP elixirs will help a ton!',
+          playerLine: "Whoa, +25% XP elixirs?! Thanks, Bram—I'll save these for big grinding sessions!",
+          npcReaction: "Smart {classTitle}! Keep foraging rarer herbs as you explore new zones—your cauldron recipes will scale right alongside your combat gear!"
+        }
+      ]
+    }
+  ],
+
+  // === Exploration Quest: Lantern of Starlight Cove (Sister Elara) ===
+  'accept:quest_starlight_cove': [
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Now that you wield both rod and axe, {playerName}, I can share a Valenhold secret: the sealed crossing on Mirrorlake's southern pier leads to Starlight Cove—a twilight sanctuary rich in deep-water pools and Elderwood.",
+      replies: [
+        {
+          id: 'cove_accept_how',
+          label: 'How do we unseal the Moonlit Crossing?',
+          playerLine: "Starlight Cove sounds amazing—how do I awaken the crossing's lantern?",
+          npcReaction: "Its ward responds only to a warm hearth offering made by your own hands: catch a Raw Silver Perch, chop an Oak Log, grill them into Grilled Silver Perch, and bring it to me!"
+        },
+        {
+          id: 'cove_accept_go',
+          label: "I'll fish, chop, and cook the offering myself!",
+          playerLine: "A home-cooked Silver Perch to unlock a secret cove? I'm on it, Sister Elara!",
+          npcReaction: "Catch a Silver Perch at Mirrorlake, chop Oak in Whisperwood, cook Grilled Silver Perch at any kitchen or hearth, and bring it straight back here!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_starlight_cove:deliver_perch': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Here's my freshly cooked Grilled Silver Perch, Sister Elara—caught, chopped, and seared by hand!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Feel that warmth—the ancient ward recognizes your craft! Look toward Mirrorlake's southern pier, {playerName}: the Lantern of Starlight Cove shines open for you!",
+      replies: [
+        {
+          id: 'cove_done_go',
+          label: "I'm sailing over to Starlight Cove right away!",
+          playerLine: "We did it! Can't wait to explore Starlight Cove's pools and groves!",
+          npcReaction: "Take these Seared Brook Trout for the road, and enjoy the quiet twilight waters of Starlight Cove!"
+        }
+      ]
+    }
+  ],
+
+  // === Job Advancement Trials (1st & 2nd Job Class Instructors) ===
+  'accept:quest_first_job_trial': [
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "You've outgrown beginner drills, {playerName}. To claim your true 1st Job mantle as a full {classTitle}, you must prove your steel in open battle.",
+      replies: [
+        {
+          id: 'job1_accept_ready',
+          label: "I'm ready—tell me the trial!",
+          playerLine: "I'm ready to leave beginner gear behind—what's my 1st Job Trial?",
+          npcReaction: "Defeat 5 foes in Whispering Meadows to warm your stance, then push east into Briarwood Thicket and defeat 3 stronger beasts. Return here victorious to earn your 1st Job commendation!"
+        },
+        {
+          id: 'job1_accept_unlock',
+          label: 'What unlocks when I pass 1st Job?',
+          playerLine: "What new powers will I unlock once I complete this trial?",
+          npcReaction: "True {classTitle} weapons, your full 1st Job ability tree, and a major combat power leap! Clear 5 Meadows foes and 3 Briarwood Thicket foes, then report straight back to me."
+        }
+      ]
+    }
+  ],
+  'stage:quest_first_job_trial:return_instructor_1st': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "The trial is complete! I cleared Whispering Meadows and defeated the beasts in Briarwood Thicket."
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Stand tall, {playerName}! You have proven your discipline and courage. By Valenhold's oath, I hereby endorse your 1st Job ascension as a true {classTitle}!",
+      replies: [
+        {
+          id: 'job1_done_honor',
+          label: "I won't let the order down!",
+          playerLine: "Thank you, Master! I can feel the difference already—time to test my new abilities!",
+          npcReaction: "Open your Job & Abilities menu to equip your new {classTitle} skills and weapons. Your true journey begins now!"
+        }
+      ]
+    }
+  ],
+  'accept:quest_second_job_trial': [
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Few heroes carry this much fire into the Frontier, {playerName}. The Ascendant Rite awaits—pass it, and you'll stand ready for your Lv. 30 2nd Job Subclass!",
+      replies: [
+        {
+          id: 'job2_accept_go',
+          label: 'Name the proving grounds—I will conquer them!',
+          playerLine: "I'm ready to earn my 2nd Job Subclass! Where does the Ascendant Rite take me?",
+          npcReaction: "Push south past Briarwood into Goblin Outpost and drop 5 raiders, then descend into Sunken Catacombs and defeat 5 undead guardians. Return here to claim the Ascendant Mastery Signet!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_second_job_trial:return_instructor_2nd': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Both Goblin Outpost and Sunken Catacombs are conquered—I'm ready for my 2nd Job Ascension!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Magnificent, {playerName}! Raiders and restless dead alike could not break you. Wear this Ascendant Mastery Signet—your 2nd Job Subclass paths await at Level 30!",
+      replies: [
+        {
+          id: 'job2_done_ascend',
+          label: 'Time to choose my Subclass!',
+          playerLine: "I earned this—let's see what my 2nd Job abilities can do!",
+          npcReaction: "Choose your Subclass wisely in the Jobs menu—and remember, you can always respec later if you want to master another style!"
+        }
+      ]
+    }
+  ],
+
+  // === Valenhold & Heartland Quest Board Bounty Hunts ===
+  'accept:quest_side_meadow_slime_cull': [
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "VALENHOLD GUARD WARRANT: Emerald Slimes keep creeping up to the East Gate wagon road. Put down 25 Emerald Slimes in Whispering Meadows and claim gold, potions, and Starlight Stones right back at the Valenhold Quest Board!",
+      replies: [
+        {
+          id: 'slime_hunt_go',
+          label: "25 slimes? Easy XP and stones—I'll pin my name!",
+          playerLine: "Pin my name to the Slime Tide warrant—I'll clear out 25 Emerald Slimes in Whispering Meadows.",
+          npcReaction: "Warrant stamped for {playerName}. Watch for Slimehide set drops while you hunt, and return to the Valenhold Quest Board once all 25 are down!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_side_meadow_slime_cull:report_bram_slime_cull': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Twenty-five Emerald Slimes cleared out of Whispering Meadows—signing off the Valenhold Quest Board warrant!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Valenhold Quest Board stamped PAID: the east road is spotless! Your bounty gold, Starlight Stones, and Crimson Potions are waiting, {playerName}.",
+      replies: [
+        {
+          id: 'slime_hunt_done',
+          label: 'Time to put those Starlight Stones to work!',
+          playerLine: "Solid payout—I'll bring these Starlight Stones straight over to Orin's Smithy.",
+          npcReaction: "Check the Meadows Hunter Post Board next once you're ready for the Wild Boar bounty!"
+        }
+      ]
+    }
+  ],
+  'accept:quest_side_boar_tusk_bounty': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "MERCHANTS GUILD WARRANT: Wild Boars across northern Whispering Meadows have been splintering supply carts! Clear 30 Wild Boars and drop off 10 Cracked Boar Tusks at the Meadows Hunter Post Board for a guaranteed 100% Weapon Scroll.",
+      replies: [
+        {
+          id: 'boar_hunt_go',
+          label: "A 100% Weapon Scroll? I'll hunt all 30 boars!",
+          playerLine: "30 Wild Boars and 10 Cracked Tusks for a guaranteed Weapon Scroll? Signing the Hunter Post warrant!",
+          npcReaction: "Warrant logged for {playerName}. Tusks tuck neatly into your Quest Bag—and save any Boar Haunches and Hide for Cooking and Smithing!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_side_boar_tusk_bounty:deliver_boar_tusks': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Thirty Wild Boars cleared and 10 Cracked Boar Tusks stacked at the Meadows Hunter Post Board!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Meadows Hunter Post Board stamped PAID: the wagon tracks are safe again! Collect your 100% Weapon Scroll, Starlight Stones, and gold bounty, {playerName}.",
+      replies: [
+        {
+          id: 'boar_hunt_done',
+          label: "Time to scroll my weapon at Orin's Forge!",
+          playerLine: "A guaranteed weapon scroll—heading straight back to Orin's anvil!",
+          npcReaction: "Warrant archived. Check Briarwood Frontier Board once your steel is ready for the thicket!"
+        }
+      ]
+    }
+  ],
+  'accept:quest_side_briarwood_purge': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "HEARTLAND RANGERS WARRANT: Wolf packs, Briar Spiders, and Brutes are crowding the logging trails through Briarwood Thicket. Clear 40 Briarwood monsters and claim Starlight Stones and a Warding Charm at the Briarwood Frontier Board!",
+      replies: [
+        {
+          id: 'briar_hunt_go',
+          label: "I'll push those 40 Briarwood beasts back!",
+          playerLine: "Forty Briarwood monsters? Pin my name—I'll clear the thicket trails!",
+          npcReaction: "Warrant stamped for {playerName}. Pocket any Briar Spider Silk and Timberwolf Pelts you pull—they craft straight into top Heartland gear!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_side_briarwood_purge:report_rowan_briar_purge': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Forty Briarwood monsters cleared—turning in my warrant at the Briarwood Frontier Board!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Briarwood Frontier Board stamped PAID: forty beasts down and the timber road breathes easy again! Your Warding Charm, Starlight Stones, and gold are ready, {playerName}.",
+      replies: [
+        {
+          id: 'briar_hunt_done',
+          label: 'Worth every scrape—onward to stronger hunts!',
+          playerLine: "Great bounty and plenty of silk and pelts for the forge!",
+          npcReaction: "Safe trails across Heartland, {classTitle}."
+        }
+      ]
+    }
+  ],
+  'accept:quest_side_goblin_warfront_cull': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "SLAYER LODGE WARFRONT WARRANT: A quick raid won't scatter a goblin clan—march into Goblin Outpost, put down 50 raiders, and return to the Valenhold Quest Board for a 60% Weapon Scroll, Starlight Stones, and serious Hero XP.",
+      replies: [
+        {
+          id: 'goblin_hunt_go',
+          label: "50 Goblin Raiders? Pin my name to the warrant!",
+          playerLine: "Fifty raiders at Goblin Outpost—signing the Slayer Lodge warfront warrant!",
+          npcReaction: "Warrant stamped for {playerName}. Dodge their dagger volleys, watch for Cutthroat set drops, and collect once all 50 fall!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_side_goblin_warfront_cull:report_vex_goblin_cull': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Fifty Goblin Outpost raiders laid flat—collecting my warfront payout at the Valenhold Quest Board!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Valenhold Quest Board stamped PAID: fifty goblins routed! Your 60% Weapon Scroll, 5 Starlight Stones, and gold bounty are paid in full, {playerName}.",
+      replies: [
+        {
+          id: 'goblin_hunt_done',
+          label: "Ready for the next Frontier contract!",
+          playerLine: "Massive haul—time to push down into Sunken Catacombs next!",
+          npcReaction: "Fresh Slayer Contracts wait inside Vex's lodge whenever you want nonstop bounties."
+        }
+      ]
+    }
+  ],
+  'accept:quest_side_catacomb_crusade': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "SANCTUARY ORDER CRUSADE WARRANT: Restless skeletons and bone archers overflow the Sunken Catacombs. Put 60 undead to rest and return to the Valenhold Quest Board for Starlight Stones, a Warding Charm, and a 60% Armor Scroll!",
+      replies: [
+        {
+          id: 'crypt_hunt_go',
+          label: "I'll lay those 60 undead to rest.",
+          playerLine: "Signing the Sanctuary Crusade warrant—60 undead inside Sunken Catacombs won't stand long.",
+          npcReaction: "Warrant sealed in sanctuary wax for {playerName}. Keep potions and food stocked for the deep crypt halls!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_side_catacomb_crusade:report_elara_crusade': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Sixty undead banished inside the Sunken Catacombs—turning in the Sanctuary Crusade warrant!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Valenhold Quest Board stamped PAID: sixty restless spirits given peace! Claim your Starlight Stones, Warding Charm, 60% Armor Scroll, and gold, {playerName}—your 2nd Job frontier campaign is rolling!",
+      replies: [
+        {
+          id: 'crypt_hunt_done',
+          label: 'Valenhold sleeps safer tonight.',
+          playerLine: "Great payout—putting that Armor Scroll and those stones straight to work!",
+          npcReaction: "Sanctuary blessing recorded. Safe roads beyond the Frontier, {playerName}."
+        }
+      ]
+    }
+  ],
+
+  // === Regional Exploration & Story Arcs (Dunes, Frostpeak, Outpost, Catacombs, Canyon, Glacier, Caldera) ===
+  'accept:quest_sands_of_compass': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "The guild scouts just sent word from the southern desert, {playerName}. Caravan routes through the Sunscorched Dunes are cut off, and Nomad Sage Zahra needs a proven {classTitle} at her camp.",
+      replies: [
+        {
+          id: 'sands_acc_go',
+          label: "I'll ride south and find Zahra!",
+          playerLine: "Point me toward the Sunscorched Dunes, Lyra—I'll report to Zahra and clear the roads.",
+          npcReaction: "Cross through Ashen Ruins south into the Sunscorched Dunes and find Nomad Sage Zahra at the Desert Waystone. Watch out for Dune Scorpions and Sand Djinns!"
+        },
+        {
+          id: 'sands_acc_prep',
+          label: 'What should I pack for the Dunes?',
+          playerLine: "Is the desert really as nasty as the scouts say?",
+          npcReaction: "Hotter than Orin's forge! Pack potions, Cleanse Draughts for scorpion venom, and cooked food. Zahra will brief you once you reach her camp."
+        }
+      ]
+    }
+  ],
+  'stage:quest_sands_of_compass:meet_zahra': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Nomad Sage Zahra! Lyra sent me south from Valenhold Guild Hall—I heard the desert roads are in trouble."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Bless Valenhold for sending a real {classTitle}! Dune Scorpions are ambushing our water runners and Sand Djinns are churning dust storms right over the oasis.",
+      replies: [
+        {
+          id: 'sands_zahra_go',
+          label: "Tell me how many to clear—I'm on it!",
+          playerLine: "Leave the scorpions and djinns to me, Zahra! How many do we need to push back?",
+          npcReaction: "Clear 3 Dune Scorpions and 2 Sand Djinns across the Sunscorched Dunes, then hurry back here so we can reopen the compass road!"
+        },
+        {
+          id: 'sands_zahra_tactics',
+          label: 'Any tips for fighting Sand Djinns?',
+          playerLine: "I've dealt with desert beasts before, but what makes Sand Djinns tricky?",
+          npcReaction: "Keep moving when their whirlwinds gather and drink a Cleanse Draught if a Scorpion clips you. Clear 3 Dune Scorpions and 2 Sand Djinns, then report straight back to camp!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_sands_of_compass:return_zahra': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "The Dune Scorpions and Sand Djinns are driven back, Zahra—the desert trade road is clear again!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "You fought like a desert cyclone yourself, {playerName}! Every caravan from Valenhold to the oasis owes you thanks—and now you're ready to hear what's stirring up on Frostpeak!",
+      replies: [
+        {
+          id: 'sands_done_next',
+          label: "Happy to help—what's happening on Frostpeak?",
+          playerLine: "Glad the caravans are safe! What's waiting up north in the snow?",
+          npcReaction: "Take your desert rewards first—then speak to me whenever you're ready for Crown of Frostpeak!"
+        },
+        {
+          id: 'sands_done_rest',
+          label: "I'll resupply before heading north.",
+          playerLine: "That sun was brutal—let me patch up my gear and stock rations before climbing into the frost.",
+          npcReaction: "Smart {classTitle}! Rest by our oasis fires, check the Dunes Quest Board if you want extra contracts, and speak to me when you're ready for Frostpeak."
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_crown_of_frostpeak': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Our northern signal fires went dark three nights ago, {playerName}. Frostwarden Eirik is holding Frostpeak Summit alone against Yetis and Glacier Wyrms—will you carry Valenhold's aid up the mountain?",
+      replies: [
+        {
+          id: 'frost_acc_go',
+          label: "I'm climbing Frostpeak right away!",
+          playerLine: "Eirik won't have to hold that ridge alone—I'm heading up to Frostpeak Summit!",
+          npcReaction: "Pack warm cloaks and strong potions, {classTitle}. Find Frostwarden Eirik at the northern watch camp and tell him Zahra sent Valenhold's best!"
+        },
+        {
+          id: 'frost_acc_signals',
+          label: 'Why did the northern signal fires go dark?',
+          playerLine: "Eirik isn't the type to let his watch fires die—what hit the Summit so hard?",
+          npcReaction: "Scouts saw Glacier Wyrms circling the mountain rune seal and Frost Yetis smashing the supply sleds. Climb to Frostpeak Summit and reinforce Eirik before the seal gives out!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_crown_of_frostpeak:meet_eirik': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Frostwarden Eirik! Nomad Sage Zahra and Valenhold sent me up the pass to help hold Frostpeak!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "About time reinforcements showed up—and you don't even look frostbitten, {playerName}! Frost Yetis and Glacier Wyrms are hammering our ward stones, and the mountain rune seal is cracking.",
+      replies: [
+        {
+          id: 'frost_eirik_go',
+          label: 'Give me the battle plan, Eirik!',
+          playerLine: "Tell me what needs killing and what needs sealing!",
+          npcReaction: "Drive back 3 Frost Yetis and 2 Glacier Wyrms on Frostpeak Summit, attune a fresh rune at any Runic Altar, and bring word straight back to me!"
+        },
+        {
+          id: 'frost_eirik_seal',
+          label: 'How do I reinforce the mountain rune seal?',
+          playerLine: "I can handle the Yetis and Wyrms—what kind of rune does the ward stone need?",
+          npcReaction: "Any freshly attuned rune from a Runic Altar will lock the crack tight once the pack is thinned! Bring down 3 Frost Yetis and 2 Glacier Wyrms, craft a rune, and hurry back here."
+        }
+      ]
+    }
+  ],
+  'stage:quest_crown_of_frostpeak:return_eirik': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Yetis and Wyrms pushed back, and the mountain rune is freshly attuned, Eirik!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "By the northern winds—you actually tamed Frostpeak Summit, {playerName}! You've earned every bit of this Summit reward and my deepest respect!",
+      replies: [
+        {
+          id: 'frost_done_toast',
+          label: 'Nothing beats a good mountain brawl!',
+          playerLine: "Cold wind, tough wyrms, great loot—anytime, Eirik!",
+          npcReaction: "Hah! Spoken like a legend of the peaks. Rest by the brazier whenever you pass through!"
+        },
+        {
+          id: 'frost_done_beyond',
+          label: 'What lies beyond Glacier Ridge?',
+          playerLine: "With the Summit steady, what's waiting farther along the high pass?",
+          npcReaction: "Glacier Ridge leads toward the volcanic heart of the Obsidian Caldera—where fire never dies. Strengthen your gear here and speak to Lyra or Vex when you're ready for the final march!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_goblin_raiders': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Goblin scouts are digging fresh trenches at the Goblin Outpost, {playerName}. Before they raid another farm, I need someone sharp to hit their camp and thin out 6 raiders.",
+      replies: [
+        {
+          id: 'raiders_acc_go',
+          label: "Six goblins? I'll clear the outpost right now.",
+          playerLine: "Leave those raiders to me, Vex—I'll sweep the Goblin Outpost and report back.",
+          npcReaction: "Sharp blades, hero! Clear 6 foes inside Goblin Outpost and report back to me for a Cutthroat Bandana and bounty gold."
+        }
+      ]
+    }
+  ],
+  'stage:quest_goblin_raiders:report_vex_outpost': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Six Goblin Outpost raiders cleared out, Vex—they won't be ambushing wagons tonight!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Clean work, {playerName}! Take this Cutthroat Bandana and gold bounty—you're ready for deeper crypts now.",
+      replies: [
+        {
+          id: 'raiders_done_ok',
+          label: 'Nice bandana—thanks, Vex!',
+          playerLine: "This Cutthroat Bandana fits great—thanks, Vex!",
+          npcReaction: "Keep sharpening your gear; the Sunken Catacombs hit a lot harder than goblins!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_catacomb_seals': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "The ancient prayer seals beneath the Sunken Catacombs are weakening, {playerName}. Restless dead are spilling upward—could you banish 8 foes down there so I can mend the wards?",
+      replies: [
+        {
+          id: 'seals_acc_go',
+          label: "I'll clear the Catacombs and protect Valenhold.",
+          playerLine: "Don't worry, Sister Elara—I'll head into the Sunken Catacombs and banish 8 undead.",
+          npcReaction: "Walk in the light, {playerName}. Return safely once the halls quiet down—I have Cleanse Draughts and an Emerald Ring waiting for you."
+        }
+      ]
+    }
+  ],
+  'stage:quest_catacomb_seals:return_elara_catacombs': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "The Sunken Catacombs are quiet again, Sister Elara—eight undead banished back to rest."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Bless you, {playerName}! I can feel the Sanctuary seals holding firm again. Take these Cleanse Draughts and an Emerald Ring for the battles ahead!",
+      replies: [
+        {
+          id: 'seals_done_ok',
+          label: 'Always glad to keep the Sanctuary safe.',
+          playerLine: "Thank you, Sister Elara—those Cleanse Draughts will definitely come in handy!",
+          npcReaction: "May peace walk beside you wherever the road leads next."
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_canyon_mirage': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Heat illusions in Mirage Canyon have grown violent, {playerName}—Stalkers and Djinns are trapping wandering nomads. Clear 8 foes inside Mirage Canyon and I'll gift you Mirage Strider Boots.",
+      replies: [
+        {
+          id: 'canyon_acc_go',
+          label: "I'll march into Mirage Canyon and clear them out!",
+          playerLine: "No mirage is going to stop me, Zahra—I'll clear 8 foes in Mirage Canyon!",
+          npcReaction: "Keep water and Cleanse Draughts close! Defeat 8 foes in Mirage Canyon and return safely to camp."
+        }
+      ]
+    }
+  ],
+  'stage:quest_canyon_mirage:return_zahra_canyon': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Mirage Canyon is pacified, Zahra—eight Stalkers and Djinns cleared out!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "May the desert stars guard you, {playerName}! Wear these Mirage Strider Boots with honor—you move faster than the canyon wind!",
+      replies: [
+        {
+          id: 'canyon_done_ok',
+          label: 'These boots feel weightless—thank you!',
+          playerLine: "Incredible craftsmanship, Zahra—thank you!",
+          npcReaction: "You earned them ten times over. Safe trails across the sands!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_glacier_watch': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Rime Knights and Wyrms have surged onto Glacier Ridge, {playerName}, cutting off our high pass toward the Obsidian Caldera. Defeat 8 monsters on Glacier Ridge to secure the watch!",
+      replies: [
+        {
+          id: 'glacier_acc_go',
+          label: "I'll secure Glacier Ridge and open the pass!",
+          playerLine: "I've handled Frostpeak before, Lyra—I'll sweep Glacier Ridge and report back!",
+          npcReaction: "Bundle up, {classTitle}! Defeat 8 monsters on Glacier Ridge and return to me in Valenhold for Frostguard War-Gauntlets."
+        }
+      ]
+    }
+  ],
+  'stage:quest_glacier_watch:return_lyra_glacier': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Glacier Ridge is secure, Lyra—eight monsters driven off the frozen pass!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Outstanding work, {playerName}! Take these Frostguard War-Gauntlets—the volcanic road to the Obsidian Caldera is now open to you!",
+      replies: [
+        {
+          id: 'glacier_done_ok',
+          label: 'Next stop: the Obsidian Caldera!',
+          playerLine: "Thanks, Lyra! Time to see what waits in the Obsidian Caldera!",
+          npcReaction: "Steel yourself—the Caldera is our fiercest proving ground yet!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_caldera_reckoning': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Ready for the hottest crucible in the realm, {playerName}? Push into the Obsidian Caldera, smash 8 outer vanguard foes and 6 Caldera Core horrors, and claim an Ashfire Sovereign Mantle!",
+      replies: [
+        {
+          id: 'caldera_acc_go',
+          label: "I'm ready for the Caldera—sign me up!",
+          playerLine: "Let's test my build against the fiercest monsters in Lutik—I'm heading into the Caldera!",
+          npcReaction: "Bring Supreme Potions and Cleanse Draughts! Break the Caldera vanguard and Core, then come claim your Sovereign relic."
+        },
+        {
+          id: 'caldera_acc_intel',
+          label: 'Is anyone holding a watch inside the Caldera?',
+          playerLine: "Any friendly faces down by the volcanic rim, or am I completely on my own?",
+          npcReaction: "Ash-Watcher Ignis keeps a stone lookout by the Caldera entrance—talk to him if you want volcanic lore or tips before diving into Caldera Core!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_caldera_reckoning:return_vex_caldera': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Both the Obsidian Caldera vanguard and the Caldera Core are broken, Vex!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Legendary! Few heroes return from Caldera Core unscathed, {playerName}. Wear this Ashfire Sovereign Mantle—you've earned every thread of it!",
+      replies: [
+        {
+          id: 'caldera_done_ok',
+          label: "Best fight I've had yet!",
+          playerLine: "That was intense—thanks for the Sovereign Mantle, Vex!",
+          npcReaction: "You're officially in the top tier of Valenhold champions now!"
+        },
+        {
+          id: 'caldera_done_rift',
+          label: "I felt something deeper stirring in the Core.",
+          playerLine: "The magma shook right as the last vanguard fell—is the Caldera really quiet?",
+          npcReaction: "Sharp instincts, {classTitle}. Lyra's scouts spotted a volcanic rift tearing open inside Caldera Core—talk to her as soon as you've caught your breath!"
+        }
+      ]
+    }
+  ],
+
+  // === Trophy Collection Quests (Briarwood, Ashen Citadel, Mirage, Glacier, Caldera) ===
+  'accept:quest_briar_hunt': [
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "My timber wagons keep getting stalked by Briarwood wolves and brutes, {playerName}. Bring me 4 Briarwolf Fangs as proof you've thinned the pack, and I'll stitch you a Briarstalker Tunic!",
+      replies: [
+        {
+          id: 'briarfang_acc_go',
+          label: "Four Briarwolf Fangs—I'll bring them right back!",
+          playerLine: "Sounds like a fair trade, Rowan—I'll hunt Briarwood Thicket and gather 4 Briarwolf Fangs.",
+          npcReaction: "Hunt wolves, spiders, or brutes in Briarwood Thicket—the fangs go straight into your Quest Bag so they never clog your pack!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_briar_hunt:deliver_briar_fangs': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Four sharp Briarwolf Fangs straight from Briarwood Thicket, Rowan!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Fine trophies, {playerName}! Here's your freshly stitched Briarstalker Tunic—tough leather to keep those Briarwood thorns off your ribs!",
+      replies: [
+        {
+          id: 'briarfang_done_ok',
+          label: 'Looks awesome—thanks, Rowan!',
+          playerLine: "Appreciate the new armor, Rowan—time to break it in!",
+          npcReaction: "Wear it well out on the trails!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_ashen_vanguard': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Deep past Ashen Ruins stands the Ashen Citadel, {playerName}, guarded by Crypt Dreadblades and Ashen Golems. Pry 4 Ashen Citadel Sigils from them and I'll arm you with a Vanguard Crested Helm and Citadel Signet.",
+      replies: [
+        {
+          id: 'ashen_acc_go',
+          label: "I'll claim 4 Citadel Sigils for you, Vex!",
+          playerLine: "Dreadblades and Golems? Bring 'em on—I'll bring back 4 Ashen Citadel Sigils!",
+          npcReaction: "Cross south through Ashen Ruins into Ashen Citadel and pry those 4 sigils loose. Watch the Golems' heavy slams!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_ashen_vanguard:deliver_citadel_sigils': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Four Ashen Citadel Sigils, Vex—pulled right off the Citadel's guardians!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Well struck, {playerName}! Take this Vanguard Crested Helm and Citadel Signet—you're geared for the desert now.",
+      replies: [
+        {
+          id: 'ashen_done_ok',
+          label: 'Solid steel—on to the Dunes!',
+          playerLine: "This helm and ring are huge upgrades—thanks, Vex!",
+          npcReaction: "Make Valenhold proud out in the Sunscorched Dunes!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_mirage_relics': [
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Ancient Mirage Sun-Prisms are trapped inside the Mirage Stalkers and Sand Djinns of Mirage Canyon, {playerName}. Gather 4 Sun-Prisms for our oasis shrine and I will gift you a Sunfire Signet Band.",
+      replies: [
+        {
+          id: 'mirage_acc_go',
+          label: "I'll recover all 4 Mirage Sun-Prisms!",
+          playerLine: "Count on me, Zahra—I'll hunt Mirage Canyon and bring back 4 Sun-Prisms!",
+          npcReaction: "Hunt Mirage Stalkers and Sand Djinns in Mirage Canyon—may the canyon breeze keep you swift!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_mirage_relics:deliver_mirage_prisms': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Four glowing Mirage Sun-Prisms for the oasis shrine, Zahra!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Pure desert starlight! Wear this Sunfire Signet Band with the gratitude of every oasis nomad, {playerName}!",
+      replies: [
+        {
+          id: 'mirage_done_ok',
+          label: "It's shining with desert fire—thank you!",
+          playerLine: "What a ring—thank you, Zahra!",
+          npcReaction: "May its warmth guard you even on the frozen peaks of Frostpeak!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_glacier_shards': [
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Want armor forged from eternal ice, {playerName}? Head east onto Glacier Ridge, shatter 4 Permafrost Core Shards off its Rime Knights and Wyrms, and I'll fit you in a Frostguard Cuirass!",
+      replies: [
+        {
+          id: 'glaciershard_acc_go',
+          label: "Four Permafrost Shards coming right up!",
+          playerLine: "A Frostguard Cuirass? Say no more, Eirik—I'm heading onto Glacier Ridge!",
+          npcReaction: "Keep your feet moving against their freeze waves and bring back 4 Permafrost Core Shards!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_glacier_shards:deliver_glacier_shards': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Four Permafrost Core Shards right off Glacier Ridge, Eirik—still freezing cold!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Flawless rime-crystal! This Frostguard Cuirass will hold back even the fires of the Caldera, {playerName}!",
+      replies: [
+        {
+          id: 'glaciershard_done_ok',
+          label: 'Heavy, cold, and unbreakable—thanks, Eirik!',
+          playerLine: "Now THAT feels like real endgame armor—thank you, Eirik!",
+          npcReaction: "Wear it proudly into the volcanic depths!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_caldera_heart': [
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Listen close, {playerName}—my forge fire burns hot, but nothing tempers legendaries like volcanic heart-stone! Slay Ash Sentinels and Infernal Behemoths inside Caldera Core for 5 Caldera Ember Cores, and I'll trade you Obsidian Bars and my rarest Masterwork Legend Scroll!",
+      replies: [
+        {
+          id: 'ember_acc_go',
+          label: "Five Caldera Ember Cores—I'll bring the volcano to your anvil!",
+          playerLine: "A Masterwork Legend Scroll and Obsidian Bars?! I'm diving straight into Caldera Core, Orin!",
+          npcReaction: "Haha—that's my favorite {classTitle}! Watch the magma pools in Caldera Core and bring me 5 glowing Ember Cores!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_caldera_heart:deliver_ember_cores': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Stand back, Orin—five blazing Caldera Ember Cores straight from Caldera Core!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "By the stars—feel that heat! My whole anvil is humming! Take these Obsidian Bars and my rarest 10% Masterwork Legend Scroll, {playerName}—you're a smith's dream hero!",
+      replies: [
+        {
+          id: 'ember_done_ok',
+          label: "Let's forge something legendary!",
+          playerLine: "Can't wait to put these Obsidian Bars and Legend Scroll to work, Orin!",
+          npcReaction: "My forge is always lit for you, champion!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_ignis_reckoning': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "This is the final trial of the Caldera, {playerName}. Infernal Behemoths are tearing open a volcanic rift inside Caldera Core. Slay 3 Infernal Behemoths, attune a sealing rune at any Runic Altar, and return to claim the Caldera Heart Amulet!",
+      replies: [
+        {
+          id: 'ignis_acc_go',
+          label: "I'll slay the Behemoths and seal the rift!",
+          playerLine: "Valenhold won't burn on my watch, Lyra—I'll defeat 3 Infernal Behemoths and attune the sealing rune!",
+          npcReaction: "All of Valenhold stands behind you, {classTitle}. Bring down 3 Infernal Behemoths in Caldera Core, craft 1 rune at any Runic Altar, and return victorious!"
+        },
+        {
+          id: 'ignis_acc_fate',
+          label: 'What happens if the volcanic rift stays open?',
+          playerLine: "How bad is this rift inside Caldera Core, Lyra?",
+          npcReaction: "Left unchecked, molten tremors would crack Glacier Ridge and spill ash straight across the Heartland. Fell 3 Infernal Behemoths, bind a sealing rune at a Runic Altar, and close it for good!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_ignis_reckoning:return_lyra_caldera': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Three Infernal Behemoths felled and the sealing rune is cast—the volcanic rift in Caldera Core is sealed, Lyra!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "All of Valenhold owes you an eternal debt, {playerName}! Accept this Caldera Heart Amulet—true Sovereign of the Realm!",
+      replies: [
+        {
+          id: 'ignis_done_hero',
+          label: 'From Starfall Isle all the way to the Caldera!',
+          playerLine: "What a journey—from my first slime outside Valenhold to sealing the Caldera rift!",
+          npcReaction: "And your legend has only begun, {playerName}. Every tavern from Mirrorlake to Frostpeak will sing your name!"
+        },
+        {
+          id: 'ignis_done_endgame',
+          label: 'What challenges still await a Sovereign?',
+          playerLine: "Now that the Caldera rift is sealed, where does a {classTitle} test their limits next?",
+          npcReaction: "Challenge Mythic Rifts, hunt World Bosses across the eras, master every Zone Diary, and forge Masterwork relics at the Master Foundry!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_msq_ashen_vanguard': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Good steel arrives at last, {playerName}! Orc Marauders and Ember Imps have overrun Ashen Ruins, and Dreadblades hold Ashen Citadel to the south—cutting off our caravan road to Sunscorched Dunes. Will you spearhead the breakthrough?",
+      replies: [
+        {
+          id: 'ashen_msq_acc_go',
+          label: "Count me in—I'll break the blockade!",
+          playerLine: "I'm ready, Marshal Kaelen! Tell me where to hit the Ruins and Citadel vanguard first.",
+          npcReaction: "Break 8 Orc Marauders or Ember Imps here in Ashen Ruins, then push south into Ashen Citadel to crush 6 Dreadblades or Golems. Report back once the eastern road is clear!"
+        },
+        {
+          id: 'ashen_msq_acc_reward',
+          label: 'What is holding the eastern caravan road?',
+          playerLine: "Why are Dreadblades reinforcing Ashen Citadel so heavily right now?",
+          npcReaction: "They've forged a war-core out of molten titan slag to seal the pass to Sunscorched Dunes. Shatter their lines in the Ruins and Citadel, and I'll hand you our captured Emberforged Titan Core!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_msq_ashen_vanguard:report_kaelen_vanguard': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Both Ashen Ruins and the Ashen Citadel blockade are broken, Marshal Kaelen—the road to Sunscorched Dunes stands open!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Masterfully fought, {playerName}! Our desert couriers are already saddling up for Sunscorched Dunes. Take this Emberforged Titan Core and Vanguard cache—Lyra at Valenhold Guild Hall has urgent word from Nomad Sage Zahra!",
+      replies: [
+        {
+          id: 'ashen_msq_done_forge',
+          label: "I'll take this Titan Core straight to the Master Foundry!",
+          playerLine: "An Emberforged Titan Core! Orin's Master Foundry is going to roar with this!",
+          npcReaction: "Pair it with Mithril Bars at a Tier 3 Master Foundry to forge an Ashen Sovereign weapon—it'll serve you well in the desert sands ahead!"
+        },
+        {
+          id: 'ashen_msq_done_dunes',
+          label: "I'll check in with Lyra and ride for the Dunes.",
+          playerLine: "Good to see the vanguard holding strong, Kaelen. I'll head back to Lyra and see what Zahra needs!",
+          npcReaction: "Safe travels, {classTitle}—and check the Ruins Quest Board anytime you want extra contracts out here on the front!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_hunt_outpost_catacombs': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "POSTED BY SCOUT CAPTAIN DREN: Goblin raiders keep swarming the timber stockade, {playerName}! Defeat 25 monsters in Goblin Outpost and return to this board for your frontier payout.",
+      replies: [
+        {
+          id: 'hunt_outpost_go',
+          label: "I'll clear 25 raiders at Goblin Outpost!",
+          playerLine: "Consider the stockade cleared—I'll take down 25 Goblin Outpost raiders and claim the bounty.",
+          npcReaction: "Warrant pinned! Defeat 25 foes in Goblin Outpost and return to the Outpost Bounty Board for your reward."
+        },
+        {
+          id: 'hunt_outpost_tips',
+          label: 'Any tips for hunting here?',
+          playerLine: "Anything to watch out for around the Goblin Outpost trenches?",
+          npcReaction: "Keep an eye on Goblin Scouts sniping from range and pair this warrant with daily board contracts to double your XP!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_hunt_outpost_catacombs:claim_outpost_board': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Twenty-five Goblin Outpost raiders cleared out—turning in the frontier warrant!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Warrant verified by Captain Dren's mark, {playerName}! Collect your Era 2 Hero XP, gold, Starlight Stones, and 60% Weapon Scroll from the bounty chest.",
+      replies: [
+        {
+          id: 'hunt_outpost_done_ok',
+          label: 'Great haul—on to Sunken Catacombs!',
+          playerLine: "Solid bounty—time to push deeper into the frontier!",
+          npcReaction: "The timber roads stay clear thanks to heroes like you, {classTitle}!"
+        },
+        {
+          id: 'hunt_outpost_done_more',
+          label: "I'll grab a daily contract while I'm here.",
+          playerLine: "Let's see what other contracts are pinned to the Outpost Board today!",
+          npcReaction: "Fresh contracts rotate daily—check back anytime!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_hunt_ruins_citadel': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "POSTED BY MARSHAL KAELEN: Orc warbands and Ember Imps are choking the ruins courtyard, {playerName}. Defeat 25 monsters in Ashen Ruins and report back to this warboard!",
+      replies: [
+        {
+          id: 'hunt_ruins_go',
+          label: "I'll break 25 warband foes in Ashen Ruins!",
+          playerLine: "I'll push those Orc Marauders and Ember Imps straight back—25 kills coming right up.",
+          npcReaction: "Warfront order signed! Defeat 25 foes in Ashen Ruins and return to the Shattered Citadel Warboard to collect your payout."
+        },
+        {
+          id: 'hunt_ruins_tips',
+          label: 'What makes the Ashen Ruins warband dangerous?',
+          playerLine: "Should I pack anything special for the Orc Marauders and Ember Imps?",
+          npcReaction: "Orc Marauders cleave hard in packs while Ember Imps hurl fire bolts—bring strong potions and check Marshal Kaelen's quest while you're out there!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_hunt_ruins_citadel:claim_ruins_board': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Twenty-five Ashen Ruins warband foes defeated—signing off on Marshal Kaelen's warfront warrant!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Warfront seal stamped, {playerName}! Marshal Kaelen authorizes your Era 3 Hero XP, gold, Starlight Stones, and Warding Charm!",
+      replies: [
+        {
+          id: 'hunt_ruins_done_ok',
+          label: 'The Ruins courtyard is ours!',
+          playerLine: "Good fight out there—ready to march toward Ashen Citadel and the Dunes!",
+          npcReaction: "Valenhold's vanguard stands stronger for every blade you shatter, {classTitle}!"
+        },
+        {
+          id: 'hunt_ruins_done_forge',
+          label: "Time to put these Starlight Stones to work!",
+          playerLine: "These Starlight Stones and Warding Charm will go straight into upgrading my gear!",
+          npcReaction: "Sharp steel wins wars—return to the Warboard anytime for fresh Era 3 contracts!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_lair_mill_cellar': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Thank the stars—someone with a real weapon! Cellar Gnawers burrowed straight under my Old Mill and started tearing through my flour sacks. Could you duck down the cellar doors behind me and clear out 6 of 'em, {playerName}?",
+      replies: [
+        {
+          id: 'mill_cellar_acc_go',
+          label: "Count on me—I'll clear out those Cellar Gnawers!",
+          playerLine: "Leave it to me, Tobias! I'll climb down into the Old Mill Cellar and deal with 6 Cellar Gnawers.",
+          npcReaction: "You're a lifesaver, {playerName}! The cellar doors are right behind me—watch your boots in the dark and come back when the grain's safe!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_lair_mill_cellar:report_miller_tobias': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Your cellar's quiet again, Tobias—cleared out 6 Cellar Gnawers from between the grain crates!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Bless your blade, {playerName}! Not a single gnawer left chewing my harvest! Here—take this coin, fresh grilled perch, and healing potions for the road.",
+      replies: [
+        {
+          id: 'mill_cellar_done_ok',
+          label: 'Happy to help out the Old Mill!',
+          playerLine: "Glad to save the flour stores, Tobias! Always happy to lend a hand.",
+          npcReaction: "Safe travels across Whispering Meadows, {playerName}—and stop by Slime Crack down southwest if you're looking for another lively cave!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_lair_prospector_shaft': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "See that timbered drift right behind me, {playerName}? My Collapsed Mine Pocket is overrun with Cavern Swoopers and a big Quarry Moss Golem. Drive off 5 swoopers and shatter that golem, and I'll split my prospector stash with you!",
+      replies: [
+        {
+          id: 'prospector_acc_go',
+          label: "I'll clear your Collapsed Mine Pocket!",
+          playerLine: "Sounds like my kind of fight, Durn! I'll head into the shaft, clear 5 Cavern Swoopers, and crack that Moss Golem.",
+          npcReaction: "Hah—spoken like a fearless {classTitle}! Keep your lantern high and watch for diving wings in the dark!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_lair_prospector_shaft:report_prospector_durn': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "The shaft is yours again, Durn—scattered the Cavern Swoopers and shattered the Quarry Moss Golem!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "By my pickaxe, you actually cracked that moss-backed boulder wide open! Take these Starlight Stones and a 60% Weapon Scroll—you earned every ounce of 'em, {playerName}!",
+      replies: [
+        {
+          id: 'prospector_done_ok',
+          label: 'Good luck pulling ore out of that vein!',
+          playerLine: "Thanks, Durn! Those Starlight Stones and scroll will come in handy—happy prospecting!",
+          npcReaction: "Swing by anytime you want to mine that pocket or spar with the cave critters, {playerName}!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_lair_goblin_hut': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Glad you're here, {playerName}. A gang of Goblin Looters hammered together a smoky Raider Hut on the east ridge and started hitting our Sunbrook supply wagons. Ready to raid their hut and rout 6 Goblin Looters?",
+      replies: [
+        {
+          id: 'goblin_hut_acc_go',
+          label: "Let's break up their Raider Hut!",
+          playerLine: "No goblin gang is robbing Heartland caravans on my watch, Mara—I'll clear 6 Goblin Looters inside their hut!",
+          npcReaction: "Love the spirit, {classTitle}! Head east past the bridge to the crooked timber hut and hit 'em hard before they scatter!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_lair_goblin_hut:report_scout_mara': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Six Goblin Looters sent packing inside their Raider Hut—the Sunbrook road is clear, Mara!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Crisp work, {playerName}! Our river carts can cross Sunbrook safely again. Here's your full watch bounty, seared trout, and scholar elixirs!",
+      replies: [
+        {
+          id: 'goblin_hut_done_ok',
+          label: 'Glad to keep Sunbrook Crossing safe!',
+          playerLine: "Always happy to clear out raiders, Mara—keep an eye on that ridge!",
+          npcReaction: "Count on it, {playerName}. Safe roads to Briarwood and beyond!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_lair_spider_hollow': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "See those silver strands blowing off the north bluff, {playerName}? A huge Broodspinner dug into Spider Hollow and her brood is creeping toward the King's Road. Thin out 5 Briar Spiders inside the hollow and take down the Broodspinner!",
+      replies: [
+        {
+          id: 'spider_hollow_acc_go',
+          label: "I'll clear Spider Hollow and face the Broodspinner!",
+          playerLine: "Point me at the webs, Kaelen—I'll cut through 5 Briar Spiders and bring down the Broodspinner.",
+          npcReaction: "Stay light on your feet inside the hollow, {playerName}. Don't let her venom trap you against the stone columns!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_lair_spider_hollow:report_ranger_kaelen': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Spider Hollow is clear, Kaelen—the brood is thinned out and the Broodspinner won't threaten the road again!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Cleanest hunt I've seen in Briarwood all season, {playerName}! Take these Starlight Stones, a Warding Charm, and your full Ranger bounty.",
+      replies: [
+        {
+          id: 'spider_hollow_done_ok',
+          label: "Briarwood's trails are open again!",
+          playerLine: "Glad the King's Road is clear, Kaelen—I'll put this Warding Charm to good use!",
+          npcReaction: "Good hunting ahead, {classTitle}—keep your bow or blade ready for Blightwood Glade!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_lair_blight_burrow': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "Feel the spores drifting off the east ridge, {playerName}? Blight Spore Wardens have rooted inside the Blighted Root Cavern and are poisoning our ancient elderwoods. Descend beneath the roots and purge 4 Blight Spore Wardens!",
+      replies: [
+        {
+          id: 'blight_burrow_acc_go',
+          label: "I'll descend into the Root Cavern and purge the blight!",
+          playerLine: "I won't let the ancient glade wither, Sylvi—I'll head into the Blighted Root Cavern and defeat 4 Blight Spore Wardens.",
+          npcReaction: "May clean flame guide your strikes, {playerName}. Purge 4 Spore Wardens beneath the roots and return to me by the north trail!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_lair_blight_burrow:report_warden_sylvi': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Four Blight Spore Wardens purged inside the Blighted Root Cavern—the air down there is already clearing, Sylvi!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "You can feel the ancient elderwoods breathing again! Accept these Starlight Stones, Waystone Runes, and a 60% Armor Scroll—the whole glade thanks you, {playerName}.",
+      replies: [
+        {
+          id: 'blight_burrow_done_ok',
+          label: 'Honored to protect Blightwood Glade!',
+          playerLine: "Glad the elderwoods are safe, Sylvi—onward to the Frontier!",
+          npcReaction: "Walk tall beyond Heartland, {playerName}—you are more than ready for what awaits!"
+        }
+      ]
+    }
+  ],
+
+  // === Era 1 Cross-Skill & Exploration Quests (Hearth & Hunt, Slime Crack Delve, Heartwood Masterwork) ===
+  'accept:quest_era1_hearth_and_hunt': [
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Smell that woodsmoke drifting off Valenhold Plaza, {playerName}? Ever since the Wild Boars started rooting up the north meadow, I've been dreaming of a proper Hearty Boar Roast—boar haunch, fresh Sunleaf herbs, and oak fire. Think you're up for hunting, foraging, and cooking one?",
+      replies: [
+        {
+          id: 'hearth_hunt_acc_cook',
+          label: "Hunt boars, pick herbs, and roast dinner? Count me in!",
+          playerLine: "Hunting, foraging, and cooking all in one run—sounds like my kind of afternoon, Tobias! What do I need?",
+          npcReaction: "Hah, that's the spirit! Bring down 3 Wild Boars here in Whispering Meadows for a Wild Boar Haunch, pick 2 Sunleaf Herbs, and sear a Hearty Boar Roast at any Tier 2 Brick Kitchen (Valenhold Plaza, Mirrorlake, or Whisperwood)!"
+        },
+        {
+          id: 'hearth_hunt_acc_why',
+          label: 'Is a Boar Roast really stronger than fish?',
+          playerLine: "Why go through all that trouble when I can grill a perch on a stick?",
+          npcReaction: "Perch patches a scrape, {classTitle}, sure—but a Herb-Seared Skewer speeds up all your gathering, and a Hearty Boar Roast gives +10 ATK/MAG, +8 DEF, and steady regen! Monsters and skills feed right into each other out here."
+        }
+      ]
+    }
+  ],
+  'stage:quest_era1_hearth_and_hunt:report_tobias_roast': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "You weren't kidding, Tobias—that Hearty Boar Roast came off the brick hearth smelling incredible!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "I could smell the Sunleaf sear all the way from the Old Mill, {playerName}! Take this coin, a pair of Herb-Seared Perch Skewers for your next gathering trip, and extra Boar Roast platters for the road.",
+      replies: [
+        {
+          id: 'hearth_hunt_done_ok',
+          label: 'Nothing beats fighting on a full stomach!',
+          playerLine: "Much appreciated, Tobias! I'll keep an eye out for monster reagents whenever I'm hunting now.",
+          npcReaction: "Smart {classTitle}! Wait till you try Woodsman's Fish Chowder or a full Heartland Banquet at Valenhold's Tavern Kitchen!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_era1_slime_crack_delve': [
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "{playerName}, a moment? Rangers patrolling Whispering Meadows found a glowing fissure along the southwest cliffs—they call it Slime Crack. The Crystal Slimes down inside drop pure Viscous Slime Gel that turns ordinary Sunleaf into a Prospector's Fortune Tonic!",
+      replies: [
+        {
+          id: 'slime_delve_acc_go',
+          label: "I'll find Slime Crack and brew the tonic!",
+          playerLine: "A hidden cavern and a gathering tonic? Tell me where to look, Sister Elara!",
+          npcReaction: "Follow the southwest rock shelf in Whispering Meadows until you spot the glowing crack. Clear 4 Crystal Slimes inside, collect Viscous Slime Gel, then brew 1 Prospector's Fortune Tonic right at my Sanctuary Cauldron!"
+        },
+        {
+          id: 'slime_delve_acc_perk',
+          label: "What does a Prospector's Fortune Tonic do?",
+          playerLine: "What makes this Prospector's Tonic worth delving into a slime cave for?",
+          npcReaction: "One sip speeds up Fishing, Woodcutting, Mining, Herblore, and Runecrafting by 15% AND boosts your Double Harvest chance by 18%—and because it's an elixir, it stacks right on top of cooked food!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_era1_slime_crack_delve:report_elara_slime_crack': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Found Slime Crack, cleared the Crystal Slimes, and brewed a fresh Prospector's Fortune Tonic at your cauldron, Sister Elara!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Look at that emerald shimmer in the flask—flawless brewing, {playerName}! Keep two extra Prospector's Tonics and these Starlight Stones from the Sanctuary stores.",
+      replies: [
+        {
+          id: 'slime_delve_done_ok',
+          label: "Time to stack this with food and hit the quarry!",
+          playerLine: "Thanks, Sister Elara! Now my fishing, mining, and woodcutting trips are going to fly.",
+          npcReaction: "And remember, {playerName}—every secret lair hidden across Heartland Valleys holds its own special reagent and a first-discovery cache. Keep exploring!"
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_era1_heartwood_masterwork': [
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "You've grown strong across the Heartland, {playerName}—strong enough for an ancient craft few remember. Beneath Blightwood Glade's east ridge lies the Blighted Root Cavern, and within its guardians—or Elder Blightwood himself—beats an Elder Blightwood Heartcore.",
+      replies: [
+        {
+          id: 'heartwood_mw_acc_forge',
+          label: 'Can Orin forge a Heartwood Masterwork from it?',
+          playerLine: "An Elder Blightwood Heartcore... if I bring one to Forgemaster Orin, what can we forge?",
+          npcReaction: "Any of the Heartland Sovereign Masterworks—Greatsword, Warbow, Runestaff, or Sovereign Mantle! Uncover the Blighted Root Cavern, bring a Heartcore to Orin inside his Valenhold Grand Smithy, and temper your own Masterwork at his Tier 3 Indoor Foundry!"
+        },
+        {
+          id: 'heartwood_mw_acc_sources',
+          label: 'Where else can I earn a Blightwood Heartcore?',
+          playerLine: "Where should I hunt if I want to earn an Elder Blightwood Heartcore?",
+          npcReaction: "Elder Blightwood always drops one on defeat, and both the Blight Spore Wardens inside Blighted Root Cavern and the Crypt Warden in Moonlit Crypt can yield one too. You'll also need Iron Bars, Silver Birch, Silk or Golem Shards from across Heartland!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_era1_heartwood_masterwork:deliver_heartcore_to_orin': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Forgemaster Orin! Warden Sylvi sent me—take a look at this Elder Blightwood Heartcore!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "BWAHAHA! By the bellows, {playerName}, it's still humming with ancient sap-fire! No outdoor quarry anvil could hold that heat—good thing you brought it straight to my Tier 3 Indoor Grand Foundry! Keep that Heartcore in your pack, step up to my Grand Anvil right here, and forge your Heartland Sovereign Masterwork!",
+      replies: [
+        {
+          id: 'heartwood_orin_ready',
+          label: "Let's fire up the Grand Foundry!",
+          playerLine: "Time to put every ore, log, and monster trophy I gathered in Heartland to work!",
+          npcReaction: "Hammer true, {classTitle}! Once it's cooled and gleaming, take it back to Warden Sylvi in Blightwood Glade!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_era1_heartwood_masterwork:report_sylvi_masterwork': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "It's finished, Warden Sylvi—tempered right in Orin's Tier 3 Grand Foundry using the Blightwood Heartcore!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Magnificent... the living grain of the elderwoods sings along the edge! You have truly mastered combat, exploration, and craft across all of Heartland Valleys, {playerName}. Take this Masterwork cache—you are ready for the Frontiers beyond!",
+      replies: [
+        {
+          id: 'heartwood_done_ok',
+          label: 'Heartland forged me for whatever comes next!',
+          playerLine: "Thank you, Warden Sylvi—this Heartwood Masterwork will carry me straight into Era 2!",
+          npcReaction: "Walk proud, Sovereign of the Heartland! And if you pair your weapon with the Heartwood Sovereign Mantle, the full 2-piece set bonus will awaken!"
+        }
+      ]
+    }
+  ],
+
+  // === Regional Town Quest Board Hunt Warrants (Mirrorlake, Ironpeak, Dunes, Frostpeak, Caldera) ===
+  'accept:quest_hunt_mirrorlake_haul': [
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "LAKESIDE FISHERMAN’S CONTRACT: Haul 10 fresh catches from Mirrorlake Shores and grill 5 fish meals at the lakeside kitchen—claim gold, Cooking & Fishing XP, and Starlight Stones right at the Mirrorlake Pier Board!",
+      replies: [
+        {
+          id: 'ml_haul_accept',
+          label: "Pin my name to it—I'll bring in the catch!",
+          playerLine: "10 catches and 5 grilled meals? Consider Mirrorlake’s pier stocked!",
+          npcReaction: "Contract stamped for {playerName}. Tight lines off the crescent piers!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_hunt_mirrorlake_haul:claim_mirrorlake_board': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Ten fresh Mirrorlake catches hauled in and five hot meals off the brick hearth—signing off the Pier Board warrant!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Mirrorlake Pier Board stamped PAID: the lakeside smokehouse is overflowing! Your gold, Fishing & Cooking XP, and Starlight Stones are ready, {playerName}.",
+      replies: [
+        {
+          id: 'ml_haul_done',
+          label: 'Check the daily contracts next!',
+          playerLine: "Easy gold and skill XP—I'll keep an eye on this pier board!",
+          npcReaction: "Fresh lakeside notices rotate on the Mirrorlake Pier Board every UTC midnight."
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_hunt_ironpeak_depths': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "QUARRY FOREMAN’S WARRANT: Mine 10 ore seams across Ironpeak, then push into Ironpeak Deep Shafts and clear 18 cavern monsters crowding the galleries. Big Mining XP, Starlight Stones, and a 60% Weapon Scroll await!",
+      replies: [
+        {
+          id: 'ip_depths_accept',
+          label: "Pickaxe and blade ready—I'll clear the shafts!",
+          playerLine: "Ten ore seams and eighteen cavern beasts—signing the Ironpeak Quarry warrant!",
+          npcReaction: "Warrant logged for {playerName}. Watch your lantern in the deep galleries!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_hunt_ironpeak_depths:claim_ironpeak_board': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Ores hauled and eighteen Deep Shafts monsters cleared—turning in my Ironpeak Quarry warrant!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Ironpeak Quarry Board stamped PAID: the lower veins are open for mining once more! Collect your Mining XP, Starlight Stones, 60% Weapon Scroll, and gold, {playerName}.",
+      replies: [
+        {
+          id: 'ip_depths_done',
+          label: 'Time to smelt at the Blast Furnace!',
+          playerLine: "That ore and scroll will make a serious upgrade at the forge!",
+          npcReaction: "New quarry contracts pin to the slate every dawn."
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_hunt_dunes_mirage': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "CARAVAN GUARD WARRANT: Desert stalkers and Sand Djinns are ambushing spice trains across Sunscorched Dunes. Put down 25 desert foes and return to the Oasis Caravan Quest Board for heavy gold, XP, and forge stones!",
+      replies: [
+        {
+          id: 'dunes_hunt_accept',
+          label: "I'll clear the caravan trails!",
+          playerLine: "Twenty-five desert beasts? Consider the oasis routes secured!",
+          npcReaction: "Warrant sealed in sun-wax for {playerName}. Stay hydrated past the palms!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_hunt_dunes_mirage:claim_dunes_board': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Twenty-five desert foes cleared across Sunscorched Dunes—claiming the Oasis Caravan bounty!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Oasis Caravan Quest Board stamped PAID: the merchant trains roll freely again! Claim your Starlight Stones, Warding Charm, and gold, {playerName}.",
+      replies: [
+        {
+          id: 'dunes_hunt_done',
+          label: 'Ready for the Mirage Canyon push!',
+          playerLine: "Great payout—onward deeper into the red sands!",
+          npcReaction: "Fresh caravan contracts arrive at the Oasis board every dawn."
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_hunt_frostpeak_vanguard': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "SUMMIT WATCH WARRANT: Frost Yetis and Glacier Wyrms are pressing down toward the alpine camp. Clear 25 Summit foes and collect your Frostpeak Watch payout of Starlight Stones, scrolls, and massive Hero XP!",
+      replies: [
+        {
+          id: 'frost_hunt_accept',
+          label: "Taking the Summit Watch warrant!",
+          playerLine: "Twenty-five alpine beasts won't slow me down—signing the Frostpeak warrant!",
+          npcReaction: "Warrant pinned for {playerName}. Keep the summit fire at your back!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_hunt_frostpeak_vanguard:claim_frostpeak_board': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Twenty-five alpine foes cleared on Frostpeak Summit—reporting to the Frostpeak Watch Board!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Frostpeak Watch Board stamped PAID: the summit ridge holds firm! Claim your Starlight Stones, 60% Weapon Scroll, and gold, {playerName}.",
+      replies: [
+        {
+          id: 'frost_hunt_done',
+          label: 'Onto Glacier Ridge!',
+          playerLine: "Those stones and XP hit the spot—heading for the higher peaks!",
+          npcReaction: "Fresh alpine patrol notices pin to the Watch Board every dawn."
+        }
+      ]
+    }
+  ],
+
+  'accept:quest_hunt_caldera_dominion': [
+    {
+      speaker: 'npc',
+      mood: 'warn',
+      text: "CALDERA WATCH WARRANT: Magma Hounds and Pyro Acolytes surge along the obsidian rim. Banish 25 volcanic foes across Obsidian Caldera and claim high-tier Starlight Stones, Warding Charms, and apex Hero XP!",
+      replies: [
+        {
+          id: 'caldera_hunt_accept',
+          label: "Claiming the Caldera Watch warrant!",
+          playerLine: "Twenty-five volcanic foes? Let’s turn up the heat!",
+          npcReaction: "Basalt warrant etched for {playerName}. Stand firm against the magma!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_hunt_caldera_dominion:claim_caldera_board': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Twenty-five volcanic foes banished across Obsidian Caldera—collecting the Caldera Watch bounty!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Caldera Watch Board stamped PAID: the volcanic rim bows to your mastery! Claim your Starlight Stones, Warding Charms, and gold, {playerName}.",
+      replies: [
+        {
+          id: 'caldera_hunt_done',
+          label: 'Nothing in the Caldera can stop me!',
+          playerLine: "Massive haul—ready for the Caldera Core!",
+          npcReaction: "New volcanic contracts ignite on the Caldera Watch Board every dawn."
+        }
+      ]
+    }
+  ],
+
+  // === Era 1 Mainland Smithing Bridge: Forged for the Thicket ===
+  'accept:quest_era1_forged_for_briar': [
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Hold up a second, {playerName}—let me tap the edge of what you're carrying. Still wearing light starter kit? That'll clear Whispering Meadows fine, sure, but Briarwood wolves and spiders chew straight through thin gear. Want to forge your first true mainland upgrade right here?",
+      replies: [
+        {
+          id: 'briar_forge_acc_go',
+          label: "Let's do it—what do I need to gather and forge?",
+          playerLine: "Sounds like exactly what I need before crossing into Briarwood! Where do I start, Orin?",
+          npcReaction: "Head north-west up to Ironpeak Quarry and crack 6 fresh Copper Ore off the lower seams. Smelt Bronze Bars right at Torin's furnace or mine, then hammer yourself a Bronze Pioneer armor piece or one of my Lv.5 mainland weapons!"
+        },
+        {
+          id: 'briar_forge_acc_profit',
+          label: "What happens when I outgrow the gear I forge?",
+          playerLine: "Once I've hammered my own set to wear, is there still a reason to keep forging?",
+          npcReaction: "Every reason in the ledger! Wear your best set into quests and Party Quests, and whenever you smelt extra ore for Smithing levels, hammer spare blades or armor and sell them to Bram or on Aurelia's Grand Exchange for clean profit—now go haul 6 Copper Ore from Ironpeak!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_era1_forged_for_briar:report_orin_forged': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Take a look, Orin—hauled Ironpeak copper off the cliffs and forged fresh mainland gear right on the anvil!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "BWAHAHA! Hear that clean ring off the metal, {playerName}? No thin starter tin there—that piece will carry you straight past the Meadows and into Briarwood Thicket with your chin up!",
+      replies: [
+        {
+          id: 'briar_forge_done_wear',
+          label: "Feels solid—time to finish my set and test it!",
+          playerLine: "I can feel the weight difference already! Think I'll complete the full set before pushing deeper.",
+          npcReaction: "Smart {classTitle}! Take these 3 spare Bronze Bars, 2 Starlight Stones, and coin—finish out your set to wear, and hammer extras to sell whenever your purse runs thin."
+        },
+        {
+          id: 'briar_forge_done_sell',
+          label: "And extra pieces I smith sell for real gold?",
+          playerLine: "So while I'm training Mining and Smithing toward Iron at Lv.12, spare crafts fund my scrolls and potions?",
+          npcReaction: "Dead right! Wear your best set, sell your surplus across Bram's counter or Aurelia's Grand Exchange, and come back at Smithing Lv.8 for Heartland Forged Mail and Lv.12 for Tempered Iron weapons!"
+        }
+      ]
+    }
+  ],
+
+  // === Starfall Ch. 1: Waking on the Shore ===
+  'accept:quest_tut_01_awakening': [
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Easy there, {playerName}—don't rush off the shingle in wet sleeves! Come up into Starfall Village and let me find you a dry traveler's cloak before the sea wind cuts through you.",
+      replies: [
+        {
+          id: 'tut1_acc_yes',
+          label: "Gladly—my shoulders are still soaked.",
+          playerLine: "Appreciate it, Elder Lyra—a dry cloak sounds wonderful after that tide.",
+          npcReaction: "Good! Come stand by the square hearth whenever you're ready and I'll press a Starfall Novice Cape straight into your hands."
+        }
+      ]
+    }
+  ],
+  'stage:quest_tut_01_awakening:meet_lyra': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Made it up from the beach, Elder Lyra—still shaking sand out of my boots."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Bless you, {playerName}—look how pale you still are from the surf. Here, I tucked a wool Starfall Novice Cape straight into your Bag. Slip it over your shoulders and let me see if it fits.",
+      replies: [
+        {
+          id: 'tut1_meet_bag',
+          label: "I'll slip the cloak on right now.",
+          playerLine: "Thank you, Elder Lyra—let me open my Bag and throw this on.",
+          npcReaction: "Sturdy wool lined with salt-cured leather—it'll add +2 Defense and +12 Max HP the moment it rests on your shoulders!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_tut_01_awakening:report_lyra_gear': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Fits like it was stitched for me, Elder Lyra—already feels warmer out here in the breeze."
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Now look at you—color back in your cheeks and standing straight as a mast! Take these Crimson Potions and a little coin for the trail. Captain Garrick's been pacing up in the Training Yard north-east of here—go let him show you how to handle that starter stick before you wander toward the tidepools.",
+      replies: [
+        {
+          id: 'tut1_done_garrick',
+          label: "I'll walk up to Captain Garrick's yard next.",
+          playerLine: "Thanks for getting me back on my feet, Elder Lyra—I'll head north-east to see Captain Garrick.",
+          npcReaction: "Don't let his bark fool you, {playerName}—he's proud as a father hen whenever one of his recruits sails for Valenhold."
+        }
+      ]
+    }
+  ],
+
+  // === Starfall Ch. 2: Stick, Step & Survival ===
+  'accept:quest_tut_02_training_yard': [
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Alright, {playerName}—let's see what you've got with that starter stick before anything on this island bites back. Four solid swings on my straw dummies, one clean Step dodge, aimed ability hits, put your fresh Level 2 points to work, and clear 6 Tidepool critters off the south beach.",
+      replies: [
+        {
+          id: 'tut2_acc_go',
+          label: "Point me at the straw dummies—let's train!",
+          playerLine: "Sounds fair, Captain—better to learn footwork here than against mainland wolves.",
+          npcReaction: "HA! Now that's a recruit who listens! Step up to the Straw Practice Dummies right behind me and give 'em four honest strikes!"
+        },
+        {
+          id: 'tut2_acc_controls',
+          label: "One drill at a time, Captain—where do I start?",
+          playerLine: "I'm game, Captain—just keep the orders coming one at a time while I get my footing.",
+          npcReaction: "One step at a time, recruit! Four basic strikes on my straw dummies first—I'll call out Step, abilities, points, and the south beach as you clear each one."
+        }
+      ]
+    }
+  ],
+  'stage:quest_tut_02_training_yard:report_garrick': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Six Tidepool critters down, Captain—though I can sure tell why folks don't fight with driftwood forever!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "HA! Good—that ache in your knuckles is the best teacher on Starfall Isle! Slip on these Starfall Training Gloves I kept aside for you, then take the east path into Starfall Grove. Pip will put hot perch in your belly, and Bramwell up on Copper Bluff will trade that stick for real forged bronze!",
+      replies: [
+        {
+          id: 'tut2_done_grove',
+          label: "Real forged bronze sounds great—east to Starfall Grove!",
+          playerLine: "Thanks for the gloves and the drills, Captain! Heading east to meet Pip and Bramwell.",
+          npcReaction: "Eat Pip's hot perch before you pick a bigger fight, {playerName}—good steel and a full belly win half the battle!"
+        }
+      ]
+    }
+  ],
+
+  // === Starfall Ch. 3: Net, Axe & Hearth ===
+  'accept:quest_tut_03_grove_survival': [
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "Welcome down to Starfall Grove, {playerName}! Garrick works recruits half to starving, so I keep spare nets and hatchets right by the fire. Let's clip 'em onto your Tool Belt, haul in 4 fresh fish, chop 4 oak logs, and sear a proper meal at the brick kitchen!",
+      replies: [
+        {
+          id: 'tut3_acc_borrow',
+          label: "Clip them to my belt—let's catch dinner!",
+          playerLine: "Sounds great, Pip! Hand over that net and hatchet and I'll bring back perch and oak.",
+          npcReaction: "Snapped right onto your belt so your weapon never leaves your hand! Walk out onto the pond pier and net 4 fish first—and chop 4 oak logs after, because you'll want extra oak timber for Bramwell's forge too!"
+        },
+        {
+          id: 'tut3_acc_pouch',
+          label: "Why four oak logs if we're only cooking two perch?",
+          playerLine: "Gladly! Wait—why chop four whole oak logs just to grill two fish?",
+          npcReaction: "Two logs stoke the brick hearth, and the spare Oak Logs slide straight into your Resource Pouch ready for Bramwell up on Copper Bluff—you'll need oak for a proper sword hilt, bow stave, or staff shaft! Now net 4 fish off the pier!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_tut_03_grove_survival:report_pip': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Four fish netted, four oak logs split, and two crisp Grilled Perch right off the brick hearth—smell that!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "WHOA—golden skin and not a single scorched fin! Tuck two extra Grilled Perch into your pack, {playerName}. Now carry those leftover Oak Logs north up the stone path to Copper Bluff—Apprentice Bramwell's anvil is waiting to put a real Bronze weapon in your hands!",
+      replies: [
+        {
+          id: 'tut3_done_bluff',
+          label: "Oak's in my pouch—heading north to Copper Bluff!",
+          playerLine: "Thanks, Pip! Going to see Bramwell and finally trade this stick for forged bronze.",
+          npcReaction: "Don't forget to munch a Grilled Perch if anything hits hard up in the ruins!"
+        }
+      ]
+    }
+  ],
+
+  // === Starfall Ch. 4: Bronze & First Weapon ===
+  'accept:quest_tut_04_copper_and_anvil': [
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Pip sent you up with fresh oak timber, {playerName}? Perfect timing—nobody leaves my bluff still swinging a starter stick! Take my loaned Starfall Pickaxe onto your Tool Belt, crack 6 Copper Ore off this terrace, smelt 2 Bronze Bars, and hammer yourself a real Bronze Shortsword, Cured Oak Shortbow, or Runed Bronze Staff!",
+      replies: [
+        {
+          id: 'tut4_acc_mine',
+          label: "Hand over the pickaxe—I'm ready to forge my weapon!",
+          playerLine: "Finally leaving this starter stick behind! Clip that pickaxe to my belt, Bramwell—let's mine!",
+          npcReaction: "Slotted straight onto your belt! Strike those copper seams up on the terrace until you've pulled 6 Copper Ore, then bring 'em right back to my Quarry Forge."
+        },
+        {
+          id: 'tut4_acc_which',
+          label: "Which Bronze weapon should a {classTitle} forge?",
+          playerLine: "Which of those three Bronze weapons fits a {classTitle} best?",
+          npcReaction: "Knights swing the Bronze Shortsword, Bowmen draw the Cured Oak Shortbow, and Wizards channel through the Runed Bronze Staff—all three hit WAY harder than beach driftwood! Mine 6 Copper Ore first and let's light the smelter!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_tut_04_copper_and_anvil:report_bramwell': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Take a look, Bramwell—mined the copper, poured the Bronze Bars, forged my Bronze weapon, and slipped it straight into my grip!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "HOLD STILL—look at the grain and sheen on that piece! Master Orin back in Valenhold is going to laugh out loud when he sees you didn't show up empty-handed. Take this Starfall Bronze Ring I hammered this morning, and hey—your Smithing's Lv. 2 now, so feel free to hammer a Bronze Pioneer piece if you want extra armor before heading east to Mystic Talia!",
+      replies: [
+        {
+          id: 'tut4_done_ruins',
+          label: "Feels incredible—can't wait to test this in the ruins!",
+          playerLine: "Night and day next to that wooden stick! Thanks for the Bronze Ring, Bramwell—heading east to Mystic Talia!",
+          npcReaction: "Go give those northern beetles a taste of real forged bronze, {playerName}—and tell Orin I haven't cracked his spare anvil!"
+        }
+      ]
+    }
+  ],
+
+  // === Starfall Ch. 5: Potions, Runes & Ruins ===
+  'accept:quest_tut_05_herbs_and_runes': [
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Fresh forged bronze at your side—now you look ready for Ruin Glade, {playerName}. Let's pair that weapon with steeped herbs and steady runes: gather 3 Sunleaf Herbs, brew an Elixir at my cauldron, chip 3 Rune Essence, attune Waystone Runes, then test your full kit on 6 Beetles or Moss Wisps in the northern arches.",
+      replies: [
+        {
+          id: 'tut5_acc_learn',
+          label: "Teach me Herblore and Runecrafting, Talia!",
+          playerLine: "I'm ready, Talia—show me how elixirs and runes power up a fight.",
+          npcReaction: "Begin with 3 golden Sunleaf Herbs blooming right around my glade—no tool needed, just steady hands. Steep them at my cauldron once your pouch has them!"
+        },
+        {
+          id: 'tut5_acc_test',
+          label: "I'm itching to test my new Bronze weapon on those ruins too.",
+          playerLine: "Elixirs, runes, AND a real fight against those Beetles and Moss Wisps? Sign me up!",
+          npcReaction: "You'll feel the difference immediately—sip an Elixir of Might right before stepping under the northern arches and watch your bronze cut straight through those shells! Start by picking 3 Sunleaf Herbs nearby."
+        }
+      ]
+    }
+  ],
+  'stage:quest_tut_05_herbs_and_runes:report_talia': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Elixir brewed, Waystone Runes humming in my pouch, and my new Bronze weapon tore straight through 6 ruin foes!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "Hear how quiet the arches fell? Gathering, cooking, smithing, herblore, runecrafting, and real bronze in your grip—you've lived the whole rhythm of Lutik on one island, {playerName}. Take these Mana Potions and follow the east road to Starfall Harbor; Harbormaster Voss has one final test before Valenhold.",
+      replies: [
+        {
+          id: 'tut5_done_harbor',
+          label: "Thank you, Talia—onward to Starfall Harbor!",
+          playerLine: "Thank you for everything, Talia! Next stop: Starfall Harbor and the Valenhold sailboat!",
+          npcReaction: "May the Waystones always carry you safely home, {playerName}."
+        }
+      ]
+    }
+  ],
+
+  // === Starfall Ch. 6: Charting for Valenhold ===
+  'accept:quest_tut_06_harbor_trial': [
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "Ahoy, {playerName}! That bronze weapon you forged on Copper Bluff is catching half the harbor sun—good, because you'll need it! Open your World Map (M) so you know the strait to Valenhold Haven, then march north into Pinch Cove and settle my score with King Pinch!",
+      replies: [
+        {
+          id: 'tut6_acc_boss',
+          label: "Chart the strait and crack King Pinch's shell—I'm in!",
+          playerLine: "I've trained across the whole island for this, Harbormaster! Let's chart Valenhold and take on King Pinch!",
+          npcReaction: "THAT'S the fire! Lay eyes on the World Map first, then hike north to Pinch Cove—Step clean out of King Pinch's red Tidal Claw Slam ring, eat Pip's Grilled Perch if he clips you, and bring back my peace of mind!"
+        },
+        {
+          id: 'tut6_acc_prep',
+          label: "Any last advice before fighting a Lv. 4 crowned crab?",
+          playerLine: "King Pinch looks a whole size bigger than those Tidepool crabs—anything I should watch for?",
+          npcReaction: "Aye—he hits like a falling mast if you stand still in his red warning ring! Sip Talia's Elixir of Might, Step sideways when he winds up, and let your forged bronze do the talking. Check your World Map first!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_tut_06_harbor_trial:stamp_passage_charter': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "King Pinch is flat on his back in the sand—and here's your brass sextant back, Harbormaster!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "BY THE TIDES, MY SEXTANT—AND NOT EVEN A DENT IN THE GLASS! Your Passage Charter is stamped, {playerName}! Keep your forged Bronze weapon, ring, gloves, cloak, food, and gold—my crew will only rack Pip and Bramwell's loaned island tools for the next castaway. Walk down the east pier onto the Valenhold Sailboat whenever you're ready!",
+      replies: [
+        {
+          id: 'tut6_done_sail',
+          label: "Set sail for Valenhold Haven!",
+          playerLine: "Thanks for everything, Harbormaster Voss—I'll tell Bram in Valenhold you sent me!",
+          npcReaction: "Fair winds and high loot, {playerName}! Valenhold's cobblestones are waiting just past the waves!"
+        }
+      ]
+    }
+  ],
+
+  // === Optional Valenhold Side Quest: Valenhold Landmarks Tour ===
+  'accept:quest_valenhold_grand_tour': [
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Glad to see you walking Valenhold's stones, {playerName}! Yes, Elder Lyra on Starfall Isle really is my grandmother—small world, right? Want an optional sightseeing loop around the Pet Sanctuary, Royal Bank, Orin's Forge, and Grand Library for extra gold and Starlight Stones?",
+      replies: [
+        {
+          id: 'vh_tour_acc_yes',
+          label: "Sure—I'd love to see the rest of town!",
+          playerLine: "Haha, small world! Point me to the first stop, Lyra—I haven't checked out the Pet Sanctuary or Library yet.",
+          npcReaction: "Start down at the south-west corner of town and step inside the Pet Sanctuary to say hello to Keeper Willow!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_valenhold_grand_tour:meet_willow': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Hi Keeper Willow! Lyra sent me by on the Valenhold Landmarks Tour!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Welcome to the Pet Sanctuary, {playerName}! Whenever you earn companion pets or swift mounts on your adventures, summon and care for them right here. Next stop on Lyra's card: Vaultkeeper Cedric inside the Royal Bank to the north!",
+      replies: [
+        {
+          id: 'vh_tour_willow_ok',
+          label: "Awesome—heading over to the Royal Bank next!",
+          playerLine: "I can't wait to earn my first pet and mount! Off to check in with Vaultkeeper Cedric.",
+          npcReaction: "See you soon, {playerName}!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_valenhold_grand_tour:meet_cedric': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Good to see you again, Vaultkeeper Cedric! Checking off Lyra's Landmarks Tour card."
+    },
+    {
+      speaker: 'npc',
+      mood: 'greet',
+      text: "Aha, back so soon, {playerName}! Good habit—the smartest adventurers visit my 60-slot vault before every big run and tap 'Deposit Resources' the moment they return. Stamp's on your card—head north-east to Orin's Smithy next!",
+      replies: [
+        {
+          id: 'vh_tour_cedric_ok',
+          label: "Thanks, Cedric—over to Orin's Smithy next!",
+          playerLine: "Appreciate the stamp, Cedric! Heading over to Orin's Smithy now.",
+          npcReaction: "May your ledgers always stay golden, {playerName}!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_valenhold_grand_tour:meet_orin': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Hey Orin! Stopping back in for Lyra's Landmarks Tour—Bramwell sends his regards from Copper Bluff too!"
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "BWAHAHA! So young Bramwell's still keeping that Copper Bluff anvil singing! Bring every Starlight Stone you find straight back here to temper your favorite gear up to +10. Last stop on Lyra's list: Archivist Aldous in the Grand Library south of the square!",
+      replies: [
+        {
+          id: 'vh_tour_orin_ok',
+          label: "I'll be back with Starlight Stones—off to the Library!",
+          playerLine: "Will do, Orin! Heading south to meet Archivist Aldous at the Grand Library now.",
+          npcReaction: "Keep your edge sharp, {playerName}!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_valenhold_grand_tour:meet_aldous': [
+    {
+      speaker: 'player',
+      mood: 'greet',
+      text: "Hello Archivist Aldous! Finishing up Lyra's Valenhold Landmarks Tour here at the Grand Library."
+    },
+    {
+      speaker: 'npc',
+      mood: 'warm',
+      text: "Splendid to welcome a thoughtful {classTitle}, {playerName}! Our Bestiary Codex tracks every monster you slay—from 0 kills up to 100 kills where every power level, weakness, and drop rate is revealed. Head back to Lyra in the plaza for your welcome pouch!",
+      replies: [
+        {
+          id: 'vh_tour_aldous_ok',
+          label: "Awesome—returning to Lyra in the plaza!",
+          playerLine: "That Bestiary Codex is going to be super helpful! I'll report back to Lyra now.",
+          npcReaction: "Happy hunting and happy reading, {playerName}!"
+        }
+      ]
+    }
+  ],
+  'stage:quest_valenhold_grand_tour:report_lyra_tour': [
+    {
+      speaker: 'player',
+      mood: 'proud',
+      text: "Met Willow, Cedric, Orin, and Aldous! Valenhold already feels like home."
+    },
+    {
+      speaker: 'npc',
+      mood: 'proud',
+      text: "There you go, {playerName}—now you know every landmark inside Valenhold's walls! Here's your Quest Point, gold, and Starlight Stones. Whenever you're ready for dungeons, Party Quests, or Rifts, come talk to me right here!",
+      replies: [
+        {
+          id: 'vh_tour_done',
+          label: "Thanks, Lyra—time to explore the Heartland!",
+          playerLine: "Thanks for the warm welcome, Lyra! Time to dive into the Heartland adventures!",
+          npcReaction: "Go make Elder Lyra proud, {playerName}!"
+        }
+      ]
+    }
+  ]
+};
+
+/**
+ * Context-aware opening lines used when the hero ALREADY chatted or finished a first-meeting intro
+ * with this NPC during the SAME conversation session—so the NPC picks up smoothly without repeating
+ * a cold greeting or re-introducing themselves.
+ */
+const QUEST_CONTINUATION_OPENERS: Record<string, string> = {
+  // Valenhold Ch. 1–3 & Forge Bridge
+  'accept:quest_msq_01_valenhold_call':
+    "Since we've got the hellos out of the way, {playerName}, let me introduce you around the square before you step past the East Gate—Cedric at the Royal Bank, Aurelia at the Grand Exchange, and Orin at his Smithy—then we'll send you into Whispering Meadows.",
+  'stage:quest_msq_01_valenhold_call:meet_bram':
+    "Now that we're properly acquainted, {playerName}, let's make sure you know who keeps this town turning before you march out the East Gate.",
+  'stage:quest_msq_01_valenhold_call:meet_cedric_bank':
+    "Speaking of my vault—Bram actually sent me over so I know where to stash loot before heading into Whispering Meadows.",
+  'stage:quest_msq_01_valenhold_call:meet_aurelia_exchange':
+    "That's actually why Bram and Cedric sent me over—wanted to see how the Grand Exchange works before heading past the East Gate.",
+  'stage:quest_msq_01_valenhold_call:meet_orin_smithy':
+    "Bram, Cedric, and Aurelia all told me to stop by your Smithy next before heading out to Whispering Meadows!",
+  'stage:quest_msq_01_valenhold_call:deliver_gel_elara':
+    "Actually, Sister Elara—speaking of the roads outside the gate, I cleared 15 Emerald Slimes in Whispering Meadows and brought you 6 fresh Meadow Slime Cores.",
+  'accept:quest_msq_02_tools_of_trade':
+    "Which brings me to the real reason I'm glad you're standing here, {playerName}—I tested those six Meadow Slime Cores in pure sanctuary water, and the violet glow drifted straight to the bottom like cold ash. Something beneath Heartland is stirring.",
+  'stage:quest_msq_02_tools_of_trade:meet_barnaby':
+    "Speaking of the lake, Barnaby—Sister Elara sent me over from Valenhold with her field survey. The slime cores outside the East Gate are glowing cold-violet, and she thinks the water's souring.",
+  'stage:quest_msq_02_tools_of_trade:visit_finn_boathouse':
+    "Barnaby actually sent me inside to look at that jar of cold silt—and to borrow his spare Driftwood Rod so we can test the shallow shoals.",
+  'stage:quest_msq_02_tools_of_trade:meet_rowan':
+    "Actually, Rowan—Old Barnaby sent me up from Mirrorlake. Freezing ash-silt washed right down your northern stream and coated his deep nets.",
+  'stage:quest_msq_02_tools_of_trade:meet_torin':
+    "Speaking of the rock, Torin—I've been tracking a cold violet trail for Sister Elara from the Meadows through Mirrorlake and Whisperwood, and Rowan said your shafts run right under the headwaters.",
+  'accept:quest_msq_03_forge_and_fang':
+    "Now—about that Crypt-resonance we pulled out of Torin's ore. It's already driving the Timber Wolves and Briar Spiders in Briarwood Thicket wild, so let's temper a piece of your gear +1 at my anvil before you cross the brook.",
+  'accept:quest_era1_forged_for_briar':
+    "While you've got your hands warm by the hearth, {playerName}, let me take a closer look at your kit—if you're gearing up for Briarwood wolves and spiders, let's get you mining Ironpeak copper and forging real mainland steel right here.",
+
+  // Heartland Skilling & Exploration Quests
+  'accept:quest_line_and_lure':
+    "Now, if you're itching to wet a line of your own, {playerName}, I'd rig you a pole right now—only Emerald Slimes crept onto my drying rack last night and gulped down half my brass spoons, and my linen line went brittle in the cold.",
+  'accept:quest_woodsmans_edge':
+    "Now if you want to swing a true Timber Guild hatchet instead of splitting bargain iron on Whisperwood oak, {playerName}, let's build yours properly from head to grip.",
+  'accept:quest_pick_and_spark':
+    "Since you're ready to put a pick to Ironpeak rock, {playerName}, a stubborn shelf sheared two of my spare picks clean off the haft this week—help me outfit a fresh bronze head and hide-bound grip, and the pickaxe is yours.",
+  'accept:quest_herbalist_mortar':
+    "Oh—and while you're here, {playerName}, our apothecary cauldron by the Sanctuary is simmering again! Wild Sunleaf grows right outside the walls if you'd like to learn how to brew battle elixirs.",
+  'accept:quest_starlight_cove':
+    "Since you carry both rod and axe now, {playerName}, there is a quiet Valenhold secret I can finally share—the sealed crossing on Mirrorlake's southern pier opens onto Starlight Cove.",
+  'accept:quest_valenhold_grand_tour':
+    "And hey—since you're getting your bearings inside the walls anyway, {playerName}, want a quick optional landmarks loop around the Pet Sanctuary, Royal Bank, Orin's Forge, and Grand Library for extra gold and Starlight Stones?",
+  'accept:quest_era1_hearth_and_hunt':
+    "Speaking of those Wild Boars rooting up the north meadow, {playerName}—pair a fresh boar haunch with Sunleaf Herbs over a brick hearth and you've got a Hearty Boar Roast that outshines plain fish every time. Want to try hunting and cooking one?",
+  'accept:quest_era1_slime_crack_delve':
+    "While I have you here, {playerName}, rangers patrolling Whispering Meadows found a glowing fissure along the southwest cliffs called Slime Crack—the Crystal Slimes inside drop pure gel that turns Sunleaf into Prospector's Fortune Tonics.",
+  'accept:quest_lair_mill_cellar':
+    "Speaking of my mill trouble, {playerName}—those Cellar Gnawers are tearing right through my flour sacks downstairs. Think you could duck down the hatch behind me and clear 6 of 'em?",
+  'accept:quest_lair_prospector_shaft':
+    "Speaking of that north drift behind me, {playerName}—drive off 5 Cavern Swoopers and shatter that Quarry Moss Golem inside my Collapsed Mine Pocket, and I'll split my lucky stash with you!",
+  'accept:quest_lair_goblin_hut':
+    "Since you've got steady hands, {playerName}, that band of Goblin Looters hammered together a smoky Raider Hut up on the east ridge—ready to break up their hideout and rout 6 of 'em?",
+  'accept:quest_lair_spider_hollow':
+    "Now about those webs blowing off the north bluff, {playerName}—thin out 5 Briar Spiders inside Spider Hollow and bring down the Broodspinner before her brood blocks the King's Road.",
+  'accept:quest_lair_blight_burrow':
+    "As for the blight creeping off the east ridge, {playerName}—descend into the Blighted Root Cavern beneath the elderwoods and purge 4 Blight Spore Wardens before the roots choke.",
+
+  // Starfall Archipelago Ch. 1–6
+  'accept:quest_tut_01_awakening':
+    "First things first, {playerName}—let's get you out of those damp sleeves and into a dry Starfall Novice Cape before the sea breeze settles in your bones.",
+  'stage:quest_tut_01_awakening:meet_lyra':
+    "I'm still shivering a bit from that surf—did you mention a dry cloak, Elder Lyra?",
+  'accept:quest_tut_02_training_yard':
+    "Alright, enough talk—let's put that starter stick to work! Four crisp strikes on my straw dummies, a clean Step dodge, aimed ability hits, your Level 2 points invested, and 6 Tidepool critters cleared off the south beach.",
+  'accept:quest_tut_03_grove_survival':
+    "Let's put words into fire then, {playerName}! Clip my spare Starfall Net and Hatchet onto your Tool Belt, haul in 4 fresh fish, split 4 oak logs, and sear yourself a hot plate at the brick kitchen!",
+  'accept:quest_tut_04_copper_and_anvil':
+    "Good—grab my loaned Starfall Pickaxe onto your Tool Belt, crack 6 Copper Ore off this terrace, pour 2 Bronze Bars, and let's hammer your first real Bronze weapon right here on my anvil!",
+  'accept:quest_tut_05_herbs_and_runes':
+    "Let's try both with your own hands then, {playerName}: gather 3 Sunleaf Herbs, brew an Elixir at my cauldron, chip 3 Rune Essence, attune Waystone Runes, and test your new Bronze weapon on 6 foes up in the northern arches.",
+  'accept:quest_tut_06_harbor_trial':
+    "Let's get that Passage Charter stamped then, {playerName}! Open your World Map (M) to sight the strait to Valenhold Haven, then march north into Pinch Cove and settle my score with King Pinch!"
+};
+
+/**
+ * Topic-specific continuations keyed by `<questScriptKey>` -> `<introReplyTopic>`.
+ * When the player picks a specific reply during an NPC's introduction or chat and then accepts
+ * or advances a quest in the same session, the NPC explicitly picks up on what the player JUST said!
+ */
+const QUEST_TOPIC_CONTINUATIONS: Record<string, Record<string, string>> = {
+  'accept:quest_msq_01_valenhold_call': {
+    town: "Since you wanted to know how Valenhold runs, {playerName}, let's walk the square properly—meet Cedric inside the Royal Bank, Aurelia at the Grand Exchange, and Orin in his Smithy, then head out to Whispering Meadows.",
+    work: "You asked for real work right off the planks, {playerName}—and I've got it! Meet Cedric, Aurelia, and Orin around the square so your bank, market, and forge are set, then help clear the Emerald Slimes outside the East Gate.",
+    explore: "Before you wander out toward the meadows and wilds you asked about, {playerName}, take five minutes to meet Cedric at the Royal Bank, Aurelia at the Grand Exchange, and Orin at his Smithy—then march straight through the East Gate!"
+  },
+  'stage:quest_msq_01_valenhold_call:meet_bram': {
+    town: "Since you're curious how Valenhold holds together, {playerName}, let's start with the three doors every adventurer leans on before stepping outside the East Gate.",
+    work: "You asked for honest work right away, {playerName}—let's get you introduced to Cedric, Aurelia, and Orin around the square first, then Orin will point you straight at the slimes outside the East Gate!",
+    explore: "Eager to see what lies past the walls, huh? Meet Cedric, Aurelia, and Orin right here in town first so you've got a vault, a market counter, and a forge ready—then Whispering Meadows is all yours!"
+  },
+  'stage:quest_msq_01_valenhold_call:meet_cedric_bank': {
+    store: "Good to hear my raw ores and fish fit right in—Bram actually sent me up to open my vault before I head into Whispering Meadows.",
+    safe: "Glad nothing gets lost if a boar knocks me flat! Bram sent me up to get my Royal Vault set up before I head out the East Gate."
+  },
+  'stage:quest_msq_01_valenhold_call:meet_aurelia_exchange': {
+    trade: "Sounds like the Grand Exchange will keep my smithing runs profitable—Bram and Cedric sent me by so I know the counter before heading to Whispering Meadows.",
+    rich: "I'll definitely keep an eye out for Starlight Stones and spare crafted gear! Bram and Cedric sent me over to learn the ropes here before I visit Orin."
+  },
+  'stage:quest_msq_01_valenhold_call:meet_orin_smithy': {
+    smith: "Hearing how craftwork turns into real gear and profit makes me glad Bram, Cedric, and Aurelia sent me up here before the East Gate!",
+    upgrade: "Can't wait to start tempering with Starlight Stones once I earn them—Bram and Aurelia sent me by your Smithy as my last stop before Whispering Meadows!"
+  },
+  'accept:quest_era1_forged_for_briar': {
+    smith: "Since you were just asking about smelting and forging here, {playerName}, let's put a hammer in your fist right now—haul 6 Copper Ore from Ironpeak Quarry and forge yourself a Bronze Pioneer piece or Lv.5 mainland weapon!",
+    upgrade: "Before we even spend Starlight Stones tempering your steel, {playerName}, let's make sure the base metal is worthy of Briarwood—mine 6 Copper Ore in Ironpeak and forge a proper mainland upgrade on my anvil!"
+  },
+  'accept:quest_line_and_lure': {
+    fish: "Since you're already eager to learn Mirrorlake's waters, {playerName}, I'd rig you a pole right now—only Emerald Slimes crept onto my drying rack last night and gulped down half my brass spoons!",
+    cook: "If you want to keep that brick hearth fed with fresh perch and trout like we were just talking about, {playerName}, we'll need to rig you a proper Ash Fishing Pole first—only Emerald Slimes swallowed my spare brass spoons last night!"
+  },
+  'accept:quest_woodsmans_edge': {
+    wood: "If you want to haul the Oak and Birch for those bows, staves, and handles we were just talking about, {playerName}, let's forge you a real Timber Guild hatchet from head to grip.",
+    grove: "Since you're already eying that wild timberline toward Briarwood, {playerName}, let's make sure you're carrying a proper Timber Guild hatchet—and we'll put Briar Spider Silk straight into the handle wrap!"
+  },
+  'accept:quest_pick_and_spark': {
+    smelt: "If you want to keep my Blast Smelter fed with clean ore like we were just talking about, {playerName}, help me outfit a fresh heavy bronze pick head and hide-bound grip—and the pickaxe is yours!",
+    veins: "Since you're ready to work those lower Copper seams we were just talking about, {playerName}, let's get a real Bronze Pickaxe onto your Tool Belt—Orin casts the heavy heads down in Valenhold."
+  },
+  'accept:quest_tut_01_awakening': {
+    stranded: "First step to shaking off that shipwreck, {playerName}, is trading wet sleeves for a warm Starfall Novice Cape—come stand by the square hearth.",
+    valenhold: "Before you ever step onto Valenhold's cobblestones, {playerName}, let's get a dry Starfall Novice Cape over your shoulders and start your island trail."
+  },
+  'accept:quest_tut_02_training_yard': {
+    fight: "Let's put that footwork we just talked about straight onto the dirt, {playerName}! Four swings on my straw dummies, a clean Step dodge, aimed ability hits, points spent, and 6 Tidepool critters off the south beach.",
+    stronger: "Good—let's put that fresh Level 2 spark straight into action, {playerName}! Run my dummy drills, Step dodge, aimed abilities, spend those points, and clear 6 Tidepool critters off the south beach."
+  },
+  'accept:quest_tut_03_grove_survival': {
+    food: "Since that sizzling perch already has your mouth watering, {playerName}, clip my Starfall Net and Hatchet onto your belt, haul in 4 fish, split 4 oak logs, and sear a couple crisp fillets yourself!",
+    tools: "Let's see that Tool Belt in action right now, {playerName}! Clip my loaned Net and Hatchet onto your belt, net 4 fish off the pier, split 4 oak logs, and grill 2 perch at the brick kitchen!"
+  },
+  'accept:quest_tut_04_copper_and_anvil': {
+    weapon: "Let's trade that beach stick for real forged bronze right now, {playerName}! Clip my Starfall Pickaxe to your belt, mine 6 Copper Ore, pour 2 Bronze Bars, and hammer your class's Bronze Weapon!",
+    armor: "Before we hammer a whole Bronze Pioneer set, {playerName}, let's forge your class's Bronze Weapon first—clip my Pickaxe to your belt, crack 6 Copper Ore, and smelt 2 Bronze Bars right here!"
+  },
+  'accept:quest_tut_05_herbs_and_runes': {
+    arts: "Let's steep your first elixir and attune your first rune right now, {playerName}—forage 3 Sunleaf Herbs, brew at my cauldron, chip 3 Rune Essence, attune Waystone Runes, then test the pair on 6 ruin foes!",
+    ruins: "Before you march into those arches to test your bronze on the beetles and wisps, {playerName}, let's forage 3 Sunleaf Herbs, brew an Elixir of Might, and attune Waystone Runes so you step in prepared!"
+  },
+  'accept:quest_tut_06_harbor_trial': {
+    sail: "To cast off that sloop for Valenhold Haven, {playerName}, sight the strait on your World Map (M), march north to Pinch Cove, and pry my brass sextant back from King Pinch!",
+    pinch: "Ready to test that forged bronze on the crowned crab we were just talking about, {playerName}? Check your World Map (M) first, then march north into Pinch Cove and topple King Pinch!"
+  }
+};
+
+function applyOpenerOverride(
+  baseBeats: DialogueBeat[],
+  opener: string,
+  player: Pick<PlayerState, 'name' | 'classId'>
+): DialogueBeat[] {
+  if (baseBeats.length === 0) return baseBeats;
+  const first = baseBeats[0];
+  return [
+    {
+      ...first,
+      text: formatText(opener, player)
+    },
+    ...baseBeats.slice(1)
+  ];
+}
+
+/**
+ * Fallback anti-repetition trimmer for quests without a bespoke continuation opener:
+ * strips cold-open salutations ("Welcome to ...!", "Ahoy, ...!", "Hello ...!") when
+ * continuing straight from an intro or casual chat in the same conversation session.
+ */
+function stripColdGreetingFromBeats(baseBeats: DialogueBeat[]): DialogueBeat[] {
+  if (baseBeats.length === 0) return baseBeats;
+  const first = baseBeats[0];
+  const trimmed = first.text
+    .replace(
+      /^(?:Welcome(?: back)?(?: to [^!.,?]+)?|Ahoy|Ho there|Hello|Good day|Good to see you|Greetings|Stand tall|Hey there|Easy there)[,!\s—-]+(?:[A-Z][a-zA-Z0-9_' -]{0,24}[,!\s—-]+)?/i,
+      ''
+    )
+    .trim();
+  if (!trimmed || trimmed === first.text || trimmed.length < 24) {
+    return baseBeats;
+  }
+  const capitalized = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return [{ ...first, text: capitalized }, ...baseBeats.slice(1)];
+}
+
+export function hasPlayerMetNpc(
+  player: Pick<PlayerState, 'metNpcIds'>,
+  npcId: string
+): boolean {
+  return Array.isArray(player.metNpcIds) && player.metNpcIds.includes(npcId);
+}
+
+export function getNpcFirstMeetingBeats(
+  player: DialoguePlayerContext,
+  npcId: string
+): DialogueBeat[] | undefined {
+  if (hasPlayerMetNpc(player, npcId)) return undefined;
+  const script = NPC_CHARACTER_SCRIPTS[npcId];
+  if (!script) return undefined;
+  return hydrateDialogueBeats(script.firstMeeting, player);
+}
+
+export function getNpcCasualChatBeats(
+  player: DialoguePlayerContext,
+  npcId: string
+): DialogueBeat[] | undefined {
+  const script = NPC_CHARACTER_SCRIPTS[npcId];
+  if (!script) return undefined;
+  if (script.progressedChats && script.progressedChats.length > 0) {
+    const matched = script.progressedChats.find((variant) => variant.when(player));
+    if (matched) {
+      return hydrateDialogueBeats(matched.beats, player);
+    }
+  }
+  return hydrateDialogueBeats(script.casualChat, player);
+}
+
+export function getNpcAfterIntroGreeting(
+  player: DialoguePlayerContext,
+  npcId: string,
+  primaryQuestName?: string
+): string {
+  const script = NPC_CHARACTER_SCRIPTS[npcId];
+  if (script?.afterIntroGreeting) {
+    return formatText(script.afterIntroGreeting, player);
+  }
+  if (primaryQuestName) {
+    return formatText(`So—ready to talk about "${primaryQuestName}", {playerName}, or need anything else?`, player);
+  }
+  return formatText(`So, {playerName}—what can I help you with while you're here?`, player);
+}
+
+export function getQuestAcceptConversation(
+  player: Pick<PlayerState, 'name' | 'classId'>,
+  questId: string
+): DialogueBeat[] | undefined {
+  const raw = QUEST_CONVERSATION_SCRIPTS[`accept:${questId}`];
+  return raw ? hydrateDialogueBeats(raw, player) : undefined;
+}
+
+export function getQuestStageConversation(
+  player: Pick<PlayerState, 'name' | 'classId'>,
+  questId: string,
+  stageId: string
+): DialogueBeat[] | undefined {
+  const raw = QUEST_CONVERSATION_SCRIPTS[`stage:${questId}:${stageId}`];
+  return raw ? hydrateDialogueBeats(raw, player) : undefined;
+}
+
+export function getQuestAcceptContinuation(
+  player: Pick<PlayerState, 'name' | 'classId'>,
+  questId: string,
+  baseBeats: DialogueBeat[]
+): {
+  continuationConversation: DialogueBeat[];
+  topicContinuations?: Record<string, DialogueBeat[]>;
+} {
+  const key = `accept:${questId}`;
+  const opener = QUEST_CONTINUATION_OPENERS[key];
+  const continuationConversation = opener
+    ? applyOpenerOverride(baseBeats, opener, player)
+    : stripColdGreetingFromBeats(baseBeats);
+
+  const rawTopics = QUEST_TOPIC_CONTINUATIONS[key];
+  let topicContinuations: Record<string, DialogueBeat[]> | undefined;
+  if (rawTopics) {
+    topicContinuations = {};
+    for (const [topic, topicOpener] of Object.entries(rawTopics)) {
+      topicContinuations[topic] = applyOpenerOverride(baseBeats, topicOpener, player);
+    }
+  }
+  return { continuationConversation, topicContinuations };
+}
+
+export function getQuestStageContinuation(
+  player: Pick<PlayerState, 'name' | 'classId'>,
+  questId: string,
+  stageId: string,
+  baseBeats: DialogueBeat[]
+): {
+  continuationConversation: DialogueBeat[];
+  topicContinuations?: Record<string, DialogueBeat[]>;
+} {
+  const key = `stage:${questId}:${stageId}`;
+  const opener = QUEST_CONTINUATION_OPENERS[key];
+  const continuationConversation = opener
+    ? applyOpenerOverride(baseBeats, opener, player)
+    : stripColdGreetingFromBeats(baseBeats);
+
+  const rawTopics = QUEST_TOPIC_CONTINUATIONS[key];
+  let topicContinuations: Record<string, DialogueBeat[]> | undefined;
+  if (rawTopics) {
+    topicContinuations = {};
+    for (const [topic, topicOpener] of Object.entries(rawTopics)) {
+      topicContinuations[topic] = applyOpenerOverride(baseBeats, topicOpener, player);
+    }
+  }
+  return { continuationConversation, topicContinuations };
+}
+
+/**
+ * Guarantees EVERY quest in Lutik has a rich two-sided conversation when accepting it—
+ * uses handcrafted scripts when present, and automatically synthesizes an engaging
+ * hero-and-NPC exchange from the quest's own briefing & first objective otherwise.
+ */
+export function buildQuestAcceptConversation(
+  player: Pick<PlayerState, 'name' | 'classId'>,
+  quest: {
+    id: string;
+    name: string;
+    acceptDialogue: { greeting: string; acceptedReply: string };
+    stages: Array<{ objectiveLabel: string }>;
+  }
+): DialogueBeat[] {
+  const handcrafted = getQuestAcceptConversation(player, quest.id);
+  if (handcrafted && handcrafted.length > 0) return handcrafted;
+
+  const firstObjective = quest.stages[0]?.objectiveLabel;
+  const detailedReaction = firstObjective
+    ? `Here's the short of it, {playerName}: start with ${firstObjective.charAt(0).toLowerCase()}${firstObjective.slice(1)}.`
+    : `Fair question, {playerName}—take it one step at a time and check back in once you've made progress.`;
+
+  return hydrateDialogueBeats(
+    [
+      {
+        speaker: 'npc',
+        mood: 'greet',
+        text: quest.acceptDialogue.greeting,
+        replies: [
+          {
+            id: `auto_acc_go_${quest.id}`,
+            label: "Count me in—I'll handle it!",
+            playerLine: `Leave "${quest.name}" to me! I'll get right on it.`,
+            npcReaction: quest.acceptDialogue.acceptedReply
+          },
+          {
+            id: `auto_acc_info_${quest.id}`,
+            label: 'Walk me through what you need first.',
+            playerLine: `I'm listening—what exactly do you need from a {classTitle} for "${quest.name}"?`,
+            npcReaction: detailedReaction,
+            npcFollowUp: `Once you've got that handled, come straight back here and we'll take care of the rest.`
+          }
+        ]
+      }
+    ],
+    player
+  );
+}
+
+/**
+ * Guarantees EVERY quest handoff / delivery / completion stage plays a two-sided
+ * conversation where your hero speaks aloud and the NPC reacts (plus a closing
+ * hero reply on quest completion!).
+ */
+export function buildQuestStageConversation(
+  player: Pick<PlayerState, 'name' | 'classId'>,
+  quest: { id: string; name: string },
+  stage: {
+    id: string;
+    objectiveLabel: string;
+    objective: { kind: string; buttonLabel?: string; npcReply?: string; count?: number };
+  },
+  isFinalStage: boolean
+): DialogueBeat[] {
+  const handcrafted = getQuestStageConversation(player, quest.id, stage.id);
+  if (handcrafted && handcrafted.length > 0) return handcrafted;
+
+  const cleanAction = (stage.objective.buttonLabel || stage.objectiveLabel)
+    .replace(/^\[[^\]]+\]\s*/, '')
+    .trim();
+  const heroLine =
+    stage.objective.kind === 'deliver_item'
+      ? `I brought everything you asked for—ready to turn in "${quest.name}"!`
+      : isFinalStage
+        ? `Done and dusted! I'm back to report in on "${quest.name}".`
+        : `Checking in on "${quest.name}"—I'm here to ${cleanAction.charAt(0).toLowerCase()}${cleanAction.slice(1)}.`;
+
+  const npcReply =
+    stage.objective.npcReply ||
+    (isFinalStage
+      ? `Outstanding work, {playerName}! You've completed "${quest.name}"—take your hard-earned rewards!`
+      : `Good timing, {playerName}! That keeps "${quest.name}" moving right along.`);
+
+  const beats: DialogueBeat[] = [
+    {
+      speaker: 'player',
+      mood: isFinalStage ? 'proud' : 'greet',
+      text: heroLine
+    },
+    isFinalStage
+      ? {
+          speaker: 'npc',
+          mood: 'proud',
+          text: npcReply,
+          replies: [
+            {
+              id: `auto_fin_glad_${quest.id}`,
+              label: 'Happy to help!',
+              playerLine: `Glad I could help out—always good working with you!`,
+              npcReaction: `Safe travels out there, {playerName}! Stop by anytime you're looking for your next adventure.`
+            },
+            {
+              id: `auto_fin_next_${quest.id}`,
+              label: "On to the next challenge!",
+              playerLine: `That was great practice—ready for whatever comes next!`,
+              npcReaction: `Spoken like a true {classTitle}! Put those rewards to good use, {playerName}.`
+            }
+          ]
+        }
+      : {
+          speaker: 'npc',
+          mood: 'warm',
+          text: npcReply
+        }
+  ];
+
+  return hydrateDialogueBeats(beats, player);
+}
+
+/**
+ * Two-sided mid-quest check-in conversation when talking to an NPC while still
+ * working through an active quest (either the quest giver OR an ally whose part
+ * you already finished on a multi-stage quest!). Always speaks cleanly in
+ * second person—never reading the hero's first-person journal entry out loud!
+ */
+export function buildQuestProgressConversation(
+  player: Pick<PlayerState, 'name' | 'classId'>,
+  quest: { id: string; name: string },
+  stage: { objectiveLabel: string; journalEntry: string },
+  progressSuffix: string,
+  mode: 'giver' | 'past_ally' = 'giver'
+): DialogueBeat[] {
+  const cleanObjective = stage.objectiveLabel.trim().replace(/[.!?]+$/, '');
+  if (mode === 'past_ally') {
+    return hydrateDialogueBeats(
+      [
+        {
+          speaker: 'player',
+          mood: 'greet',
+          text: `Hey—checking in on "${quest.name}". Did I miss anything on your end?`
+        },
+        {
+          speaker: 'npc',
+          mood: 'warm',
+          text: `We already wrapped up our part of "${quest.name}", {playerName}! Your next step is: ${cleanObjective}${progressSuffix}.`,
+          replies: [
+            {
+              id: `prog_ally_gotit_${quest.id}`,
+              label: "Good to know—I'll head there next!",
+              playerLine: `Thanks for the nudge—I'll head straight for my next step!`,
+              npcReaction: `Safe roads ahead, {playerName}! Keep your gear sharp and stop back by whenever you've got a spare moment.`
+            }
+          ]
+        }
+      ],
+      player
+    );
+  }
+
+  return hydrateDialogueBeats(
+    [
+      {
+        speaker: 'player',
+        mood: 'greet',
+        text: `Hey—checking in on "${quest.name}". Remind me what I still need to do?`
+      },
+      {
+        speaker: 'npc',
+        mood: 'warm',
+        text: `You're making good headway on "${quest.name}", {playerName}. Next up for you: ${cleanObjective}${progressSuffix}.`,
+        replies: [
+          {
+            id: `prog_gotit_${quest.id}`,
+            label: "Got it—I'm right on it!",
+            playerLine: `Got it! I'll go knock that out and report right back.`,
+            npcReaction: `Steady hands and sharp eyes out there, {playerName}. Take it one step at a time—you know where to find me if you need a hand.`
+          }
+        ]
+      }
+    ],
+    player
+  );
+}
+
+/**
+ * Builds a standalone first-meeting conversation payload for utility/service NPCs
+ * (Banker, Grand Exchange Clerk, Royal Stylist, Pet Keeper, Librarian, Slayer Master)
+ * who don't currently have a quest dialogue open, so they still introduce themselves
+ * on your first meeting and then open their service cleanly!
+ */
+export function buildServiceFirstMeetingDialogue(
+  player: DialoguePlayerContext,
+  npc: NpcState
+): NpcDialoguePayload | null {
+  const introBeats = getNpcFirstMeetingBeats(player, npc.id);
+  if (!introBeats || introBeats.length === 0) return null;
+  const chatBeats = getNpcCasualChatBeats(player, npc.id);
+  return {
+    npc,
+    greeting: npc.dialogue,
+    afterIntroGreeting: getNpcAfterIntroGreeting(player, npc.id),
+    questBadge: 'First Meeting',
+    introBeats,
+    chatBeats,
+    isFirstMeeting: true,
+    autoOpenService: true,
+    choices: [
+      {
+        id: 'open_service',
+        label: `Continue to ${npc.name.split('(')[0].trim()}`,
+        action: 'open_service',
+        tone: 'primary'
+      },
+      {
+        id: 'close',
+        label: 'Farewell',
+        action: 'close',
+        tone: 'secondary'
+      }
+    ]
+  };
+}

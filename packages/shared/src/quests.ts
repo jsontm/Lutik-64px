@@ -1,0 +1,5416 @@
+import { ITEM_TEMPLATES } from './items.js';
+import {
+  buildQuestAcceptConversation,
+  buildQuestProgressConversation,
+  buildQuestStageConversation,
+  getNpcAfterIntroGreeting,
+  getNpcCasualChatBeats,
+  getNpcFirstMeetingBeats,
+  getQuestAcceptContinuation,
+  getQuestStageContinuation
+} from './npcDialogues.js';
+import type {
+  ClassId,
+  MountId,
+  NpcDialogueChoice,
+  NpcDialoguePayload,
+  NpcState,
+  PlayerSkills,
+  PlayerState,
+  QuestCategory,
+  QuestDifficulty,
+  QuestProgressRecord,
+  QuestStatus,
+  QuestUnlockId
+} from './types.js';
+
+export const JOB_INSTRUCTOR_NPC_BY_CLASS: Record<ClassId, string> = {
+  knight: 'npc_instructor_knight',
+  wizard: 'npc_instructor_wizard',
+  ranger: 'npc_instructor_ranger'
+};
+
+export const JOB_INSTRUCTOR_NPC_NAMES: Record<ClassId, string> = {
+  knight: 'Sir Gareth',
+  wizard: 'Archmage Selene',
+  ranger: 'Huntmaster Cael'
+};
+
+export const JOB_INSTRUCTOR_HALL_NAMES: Record<ClassId, string> = {
+  knight: "Knight's Fortress (SE Valenhold)",
+  wizard: 'Arcane Tower (NE Valenhold)',
+  ranger: 'Archery Tower (SE Valenhold)'
+};
+
+export function getJobInstructorNpcId(classId: ClassId): string {
+  return JOB_INSTRUCTOR_NPC_BY_CLASS[classId];
+}
+
+export function doesQuestNpcMatch(
+  player: Pick<PlayerState, 'classId'>,
+  questNpcId: string,
+  actualNpcId: string
+): boolean {
+  if (questNpcId === 'npc_job_instructor') {
+    return actualNpcId === JOB_INSTRUCTOR_NPC_BY_CLASS[player.classId];
+  }
+  return questNpcId === actualNpcId;
+}
+
+export type SkillKey = keyof PlayerSkills;
+
+export type QuestStageObjective =
+  | {
+      kind: 'talk_npc';
+      npcId: string;
+      buttonLabel: string;
+      npcReply: string;
+    }
+  | {
+      kind: 'deliver_item';
+      npcId: string;
+      itemTemplateId: string;
+      count: number;
+      consume?: boolean;
+      buttonLabel: string;
+      missingHint: string;
+      npcReply: string;
+    }
+  | {
+      kind: 'kill_monster';
+      monsterTemplateId?: string;
+      zoneId?: string;
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'gather_fish';
+      fishTemplateId?: string;
+      zoneId?: string;
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'chop_tree';
+      logTemplateId?: string;
+      zoneId?: string;
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'cook_recipe';
+      recipeId?: string;
+      outputTemplateId?: string;
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'mine_ore';
+      oreTemplateId?: string;
+      zoneId?: string;
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'smith_recipe';
+      recipeId?: string;
+      recipeIds?: string[];
+      outputTemplateId?: string;
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'gather_herb';
+      herbTemplateId?: string;
+      zoneId?: string;
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'brew_elixir';
+      recipeId?: string;
+      outputTemplateId?: string;
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'craft_rune';
+      recipeId?: string;
+      outputTemplateId?: string;
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'visit_zone';
+      zoneId: string;
+      zoneName: string;
+    }
+  | {
+      kind: 'upgrade_item';
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'complete_pq';
+      pqId?: string;
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'equip_item';
+      itemTemplateId?: string;
+      itemTemplateIds?: string[];
+      targetName: string;
+    }
+  | {
+      kind: 'attack_dummy';
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'use_move_ability';
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'hit_combat_ability';
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'spend_sp';
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'spend_ap';
+      count: number;
+      targetName: string;
+    }
+  | {
+      kind: 'open_skill_guide';
+      targetName: string;
+    }
+  | {
+      kind: 'open_world_map';
+      targetName: string;
+    }
+  | {
+      kind: 'gather_essence';
+      essenceTemplateId?: string;
+      zoneId?: string;
+      count: number;
+      targetName: string;
+    };
+
+export interface QuestStageDef {
+  id: string;
+  journalEntry: string; // Past/active OSRS journal line (struck through once completed)
+  objectiveLabel: string; // Concise live objective prompt
+  objective: QuestStageObjective;
+}
+
+export interface QuestRequirements {
+  minLevel?: number;
+  minQuestPoints?: number;
+  skills?: Partial<Record<SkillKey, number>>;
+  completedQuests?: string[];
+}
+
+export interface QuestRewards {
+  questPoints: number;
+  gold?: number;
+  xp?: number;
+  skillXp?: Partial<Record<SkillKey, number>>;
+  items?: Array<{ templateId: string; quantity?: number }>;
+  unlocks?: QuestUnlockId[];
+  rewardMountId?: MountId;
+  summaryLines: string[];
+}
+
+export interface QuestGrantedItemSpec {
+  templateId: string;
+  quantity?: number;
+  slotIntoToolBelt?: boolean;
+}
+
+export interface QuestDefinition {
+  id: string;
+  order: number;
+  name: string;
+  difficulty: QuestDifficulty;
+  category: QuestCategory;
+  storyLine?: 'main' | 'side';
+  chapterLabel?: string;
+  isGrindHunt?: boolean;
+  isTutorialQuest?: boolean;
+  nextQuestId?: string;
+  questPoints: number;
+  shortSummary: string;
+  startNpcId: string;
+  startNpcName: string;
+  startZoneId: string;
+  startLocationHint: string;
+  startHint: string;
+  requirements: QuestRequirements;
+  onAcceptItems?: QuestGrantedItemSpec[];
+  onStageItems?: Record<string, QuestGrantedItemSpec[]>;
+  acceptDialogue: {
+    greeting: string;
+    acceptLabel: string;
+    acceptedReply: string;
+  };
+  stages: QuestStageDef[];
+  rewards: QuestRewards;
+  completionSummary: string;
+}
+
+export const STARTER_MAIN_STORY_QUEST_ID = 'quest_msq_01_valenhold_call';
+export const STARFALL_FIRST_QUEST_ID = 'quest_tut_01_awakening';
+export const STARFALL_FINAL_QUEST_ID = 'quest_tut_06_harbor_trial';
+
+export interface QuestUnlockMeta {
+  id: QuestUnlockId;
+  label: string;
+  questId: string;
+  questName: string;
+  startHint: string;
+}
+
+export const QUEST_UNLOCK_METADATA: Record<string, QuestUnlockMeta> = {
+  fishing_poles: {
+    id: 'fishing_poles',
+    label: 'Fishing Poles (Ash, Riverwood & Starlight Rods)',
+    questId: 'quest_line_and_lure',
+    questName: 'Line & Lure',
+    startHint: 'Speak to Old Barnaby the Angler at Mirrorlake Shores (west of Valenhold).'
+  },
+  woodcutting_axes: {
+    id: 'woodcutting_axes',
+    label: 'Woodcutting Axes (Iron, Steel & Runic Axes)',
+    questId: 'quest_woodsmans_edge',
+    questName: "The Woodsman's Edge",
+    startHint: 'Speak to Forester Rowan in Whisperwood Grove (north-east of Valenhold).'
+  },
+  mining_picks: {
+    id: 'mining_picks',
+    label: 'Mining Pickaxes (Bronze, Iron, Mithril & Starlight Picks)',
+    questId: 'quest_pick_and_spark',
+    questName: 'Pick & Spark',
+    startHint: 'Speak to Master Miner Torin in Ironpeak Quarry (north-west of Valenhold).'
+  },
+  zone_starlight_cove: {
+    id: 'zone_starlight_cove',
+    label: 'Starlight Cove Sanctuary (Mirrorlake South Pier Portal)',
+    questId: 'quest_starlight_cove',
+    questName: 'Lantern of Starlight Cove',
+    startHint: 'Speak to Sister Elara in Valenhold Haven once you have your Fishing Pole and Axe.'
+  }
+};
+
+export const QUEST_DEFINITIONS: Record<string, QuestDefinition> = {
+  // ==================== ERA 1 MAIN STORY CAMPAIGN (Lv.1–10 GUIDED PATHWAY) ====================
+  quest_msq_01_valenhold_call: {
+    id: 'quest_msq_01_valenhold_call',
+    order: 0.1,
+    name: 'Ch. 1: Welcome to Valenhold',
+    difficulty: 'novice',
+    category: 'story',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 1',
+    nextQuestId: 'quest_msq_02_tools_of_trade',
+    questPoints: 1,
+    shortSummary:
+      'Meet Valenhold’s core townsfolk (Bram, Cedric’s Royal Bank, Aurelia’s Grand Exchange & Orin’s Smithy), clear 15 Emerald Slimes in Whispering Meadows, and deliver 6 Slime Cores to Sister Elara.',
+    startNpcId: 'npc_merchant',
+    startNpcName: 'Bram the Quartermaster',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Market Square',
+    startHint:
+      'Speak to Bram the Quartermaster in Valenhold Market Square to get your bearings in town and start your mainland journey.',
+    requirements: {},
+    acceptDialogue: {
+      greeting:
+        'Stepping off the harbor planks into Valenhold for the first time? Before you march past the East Gate, let me introduce you to the folks who keep this town breathing—the Royal Bank, the Grand Exchange, and Orin’s Smithy—then we’ll put your gear to work out in Whispering Meadows.',
+      acceptLabel: 'Begin Main Story: Ch. 1 — Welcome to Valenhold',
+      acceptedReply:
+        'Start right up the west lane at Valenhold Royal Bank with Vaultkeeper Cedric, swing by Clerk Aurelia at the Grand Exchange, and step into Orin’s Smithy—then head out the East Gate into Whispering Meadows!'
+    },
+    stages: [
+      {
+        id: 'meet_bram',
+        journalEntry:
+          'I have arrived in Valenhold Haven! Bram the Quartermaster is waving me over from his stall in Market Square to help me get my bearings.',
+        objectiveLabel: 'Speak to Bram the Quartermaster in Market Square',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_merchant',
+          buttonLabel: '[Ch. 1] Meet Bram & learn the lay of Valenhold',
+          npcReply:
+            'Glad you stopped by! Before you march outside the walls, drop in on Vaultkeeper Cedric inside the Royal Bank to the west—you’ll want a safe vault before your pockets burst with loot.'
+        }
+      },
+      {
+        id: 'meet_cedric_bank',
+        journalEntry:
+          'Bram suggested introducing myself around Valenhold before heading out to the Meadows. First stop: Vaultkeeper Cedric inside the Valenhold Royal Bank (west side of town).',
+        objectiveLabel: 'Meet Vaultkeeper Cedric inside Valenhold Royal Bank',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_banker',
+          buttonLabel: '[Ch. 1] Meet Vaultkeeper Cedric at the Royal Bank',
+          npcReply:
+            'Your 60-slot vault is open whenever you need to stash ores, fish, or spare gear. Step back onto the square next and introduce yourself to Clerk Aurelia at the Grand Exchange!'
+        }
+      },
+      {
+        id: 'meet_aurelia_exchange',
+        journalEntry:
+          'Vaultkeeper Cedric opened my Royal Vault! Next, I should meet Clerk Aurelia at the Grand Exchange in Valenhold Square to see how player trading and selling crafted goods work.',
+        objectiveLabel: 'Meet Clerk Aurelia at the Grand Exchange (Valenhold Square)',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_exchange',
+          buttonLabel: '[Ch. 1] Meet Clerk Aurelia at the Grand Exchange',
+          npcReply:
+            'Once you’ve forged armor for yourself, extra blades, plates, and fresh catches sell like hotcakes right here. Duck into Orin’s Smithy north of the square next—he’s been eager to check your steel!'
+        }
+      },
+      {
+        id: 'meet_orin_smithy',
+        journalEntry:
+          'Clerk Aurelia showed me how the Grand Exchange turns extra crafted gear and resources into gold. Last town stop before the Meadows: visit Orin the Forgemaster inside Orin’s Smithy (north Valenhold).',
+        objectiveLabel: "Meet Orin the Forgemaster inside Orin's Smithy",
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_blacksmith',
+          buttonLabel: "[Ch. 1] Visit Orin inside Orin's Smithy",
+          npcReply:
+            'Now you know where to bank, trade, and forge! Head out the East Gate into Whispering Meadows, put down 15 Emerald Slimes, and carry 6 Meadow Slime Cores back to Sister Elara by the Sanctuary Fountain.'
+        }
+      },
+      {
+        id: 'meadow_slimes',
+        journalEntry:
+          'I’ve met Bram, Cedric, Aurelia, and Orin across Valenhold! Now it’s time to head out the East Gate into Whispering Meadows, defeat 15 Emerald Slimes, and collect 6 Meadow Slime Cores for Sister Elara.',
+        objectiveLabel: 'Defeat 15 Emerald Slimes in Whispering Meadows',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'emerald_slime',
+          zoneId: 'meadows',
+          count: 15,
+          targetName: 'Emerald Slimes'
+        }
+      },
+      {
+        id: 'deliver_gel_elara',
+        journalEntry:
+          'I cleared out the Emerald Slimes outside the East Gate! Now I should bring 6 Meadow Slime Cores to Sister Elara beside Valenhold Sanctuary Fountain.',
+        objectiveLabel: 'Deliver 6 Meadow Slime Cores to Sister Elara in Valenhold',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_healer',
+          itemTemplateId: 'quest_meadow_slime_gel',
+          count: 6,
+          consume: true,
+          buttonLabel: '[Ch. 1] Deliver 6 Meadow Slime Cores to Sister Elara',
+          missingHint:
+            'Keep fighting Emerald Slimes in Whispering Meadows until you have 6 Meadow Slime Cores in your Quest tab!',
+          npcReply:
+            'Wait—look at the pale violet veins inside these cores... Take this Valenhold Cloak and potions, catch your breath, and speak with me again—we need to check Mirrorlake, Whisperwood, and Ironpeak right away.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 210,
+      xp: 420,
+      items: [
+        { templateId: 'traveler_cloak', quantity: 1 },
+        { templateId: 'health_potion', quantity: 5 },
+        { templateId: 'mana_potion', quantity: 3 }
+      ],
+      summaryLines: [
+        '1 Quest Point & 420 Hero XP',
+        'Lv.1 Valenhold Cloak (Back Slot Gear)',
+        '5× Crimson Potion, 3× Sapphire Potion & 210 Gold'
+      ]
+    },
+    completionSummary:
+      'You met Valenhold’s key townsfolk, thinned the Whispering Meadows slimes, and uncovered the first sign of the valley’s violet taint with Sister Elara!'
+  },
+
+  quest_msq_02_tools_of_trade: {
+    id: 'quest_msq_02_tools_of_trade',
+    order: 0.2,
+    name: 'Ch. 2: Tools of the Realm',
+    difficulty: 'novice',
+    category: 'story',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 2',
+    nextQuestId: 'quest_msq_03_forge_and_fang',
+    questPoints: 1,
+    shortSummary:
+      'Trace the cold violet tremor through Mirrorlake, Whisperwood, and Ironpeak—test each craft hands-on with Barnaby, Finn, Rowan, and Torin, and bring live ore to Orin’s Smithy.',
+    startNpcId: 'npc_healer',
+    startNpcName: 'Sister Elara',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Sanctuary Fountain',
+    startHint:
+      'Speak to Sister Elara beside Valenhold Fountain after completing Ch. 1: Welcome to Valenhold (Lv. 2+).',
+    requirements: {
+      minLevel: 2,
+      completedQuests: ['quest_msq_01_valenhold_call']
+    },
+    onStageItems: {
+      visit_finn_boathouse: [{ templateId: 'barnaby_driftwood_rod', quantity: 1, slotIntoToolBelt: true }],
+      meet_rowan: [{ templateId: 'rowan_field_hatchet', quantity: 1, slotIntoToolBelt: true }],
+      meet_torin: [{ templateId: 'torin_prospector_pick', quantity: 1, slotIntoToolBelt: true }]
+    },
+    acceptDialogue: {
+      greeting:
+        'Those Meadow Slime Cores you brought me weren’t ordinary ooze—they carry a cold violet taint, as if something deep beneath the valley is souring our waters and shaking the bedrock. Valenhold needs clean rations, sound gate timber, and tested steel. Take my sealed survey west to Old Barnaby at Mirrorlake Shores first!',
+      acceptLabel: 'Begin Main Story: Ch. 2 — Tools of the Realm',
+      acceptedReply:
+        'Start west at Mirrorlake Shores with Old Barnaby. Check the lake shoals with him, follow the trail north to Forester Rowan in Whisperwood, and see Master Miner Torin in Ironpeak Quarry!'
+    },
+    stages: [
+      {
+        id: 'meet_barnaby',
+        journalEntry:
+          'Sister Elara noticed a cold violet taint inside the Meadow Slime Cores. She asked me to bring her field survey west to Old Barnaby at Mirrorlake Shores.',
+        objectiveLabel: 'Speak with Old Barnaby at Mirrorlake Shores (west)',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_angler',
+          buttonLabel: "[Ch. 2] Show Sister Elara's Field Survey to Old Barnaby",
+          npcReply:
+            'Cold silver silt fouled my west nets last night! Duck into Barnaby’s Boathouse right behind me—young Finn has the silt jar and my spare Driftwood Rod waiting for you.'
+        }
+      },
+      {
+        id: 'visit_finn_boathouse',
+        journalEntry:
+          'Old Barnaby told me freezing silver silt rose out of Mirrorlake’s west trench last night. He asked me to step inside Barnaby’s Boathouse right behind him to inspect the silt and borrow his spare rod from Dockhand Finn.',
+        objectiveLabel: "Meet Dockhand Finn inside Barnaby's Boathouse",
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_finn_boathouse',
+          buttonLabel: "[Ch. 2] Inspect the cold silt & claim Barnaby's Driftwood Rod",
+          npcReply:
+            'Weird, right? Even next to the stove that silt stays ice-cold! Here—clip Barnaby’s Driftwood Rod onto your belt, step out onto the East Pier, and haul up a live fish for him!'
+        }
+      },
+      {
+        id: 'catch_mirrorlake_fish',
+        journalEntry:
+          'Dockhand Finn clipped Barnaby’s Driftwood Rod onto my Tool Belt and showed me the freezing ash-silt. Now I should step back outside onto Mirrorlake’s East Pier and catch a live fish so Barnaby can inspect the gills.',
+        objectiveLabel: 'Catch 1 fish off Mirrorlake Pier',
+        objective: {
+          kind: 'gather_fish',
+          zoneId: 'mirrorlake',
+          count: 1,
+          targetName: 'Mirrorlake Catch'
+        }
+      },
+      {
+        id: 'report_barnaby_catch',
+        journalEntry:
+          'I pulled a fresh catch right off Mirrorlake Pier! Let me bring it over to Old Barnaby so he can check whether the shallow shoals are safe for Valenhold.',
+        objectiveLabel: 'Show your fresh catch to Old Barnaby',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_angler',
+          buttonLabel: '[Ch. 2] Show your fresh Mirrorlake catch to Barnaby',
+          npcReply:
+            'Bright gills and clear eyes—the shallow shoals are clean! Keep that Driftwood Rod, and hurry north-east to Forester Rowan in Whisperwood Grove—that icy silt washed straight down his creek!'
+        }
+      },
+      {
+        id: 'meet_rowan',
+        journalEntry:
+          'Mirrorlake’s shallow fish are clean, but Barnaby thinks the freezing ash-silt washed down from the northern stream. I need to warn Forester Rowan in Whisperwood Grove (north-east of Valenhold).',
+        objectiveLabel: 'Warn Forester Rowan in Whisperwood Grove',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_woodsman',
+          buttonLabel: "[Ch. 2] Warn Forester Rowan about Mirrorlake's cold silt",
+          npcReply:
+            'So the creek really IS carrying ash-blight... Take my Field Hatchet—step over to the sunlit southern oaks and fell 2 fresh Oak Logs so we can check if the heartwood is still strong for Valenhold’s East Gate!'
+        }
+      },
+      {
+        id: 'chop_whisperwood_oak',
+        journalEntry:
+          'Forester Rowan clipped his Field Hatchet onto my Tool Belt. He wants me to fell 2 fresh Oak Logs in Whisperwood Grove so we can inspect the timber grain for Valenhold’s East Gate beams.',
+        objectiveLabel: 'Chop 2 Oak Logs in Whisperwood Grove',
+        objective: {
+          kind: 'chop_tree',
+          zoneId: 'whisperwood',
+          count: 2,
+          targetName: 'Whisperwood Oak Logs'
+        }
+      },
+      {
+        id: 'report_rowan_timber',
+        journalEntry:
+          'I split 2 fresh Oak Logs in Whisperwood Grove! I should bring them back to Forester Rowan so he can test the heartwood.',
+        objectiveLabel: 'Have Forester Rowan inspect your Oak Logs',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_woodsman',
+          buttonLabel: '[Ch. 2] Show your fresh Oak Logs to Forester Rowan',
+          npcReply:
+            'Solid golden heartwood—Valenhold’s East Gate will hold! Keep that Field Hatchet, and head west along the ravine trail to Master Miner Torin in Ironpeak Quarry. His shafts run right beneath the northern headwaters!'
+        }
+      },
+      {
+        id: 'meet_torin',
+        journalEntry:
+          'Forester Rowan confirmed the southern oaks are strong, but the northern creek roots are brittle and gray. He sent me west to Ironpeak Quarry to ask Master Miner Torin if the bedrock beneath the valley is trembling.',
+        objectiveLabel: 'Speak with Master Miner Torin in Ironpeak Quarry',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_miner',
+          buttonLabel: '[Ch. 2] Ask Master Torin about the valley tremors',
+          npcReply:
+            'Every dusk the bedrock hums like a struck bell, and the copper veins are sweating pale violet flecks! Take my Prospector Pick, head down the ramp, and mine 2 fresh Copper Ore straight from the seam!'
+        }
+      },
+      {
+        id: 'mine_ironpeak_copper',
+        journalEntry:
+          'Master Miner Torin clipped his Prospector Pick onto my Tool Belt! He wants me to mine 2 fresh Copper Ore from Ironpeak Quarry’s veins so we can inspect the strange violet flecks.',
+        objectiveLabel: 'Mine 2 Copper Ore in Ironpeak Quarry',
+        objective: {
+          kind: 'mine_ore',
+          zoneId: 'ironpeak',
+          count: 2,
+          targetName: 'Ironpeak Copper Ore'
+        }
+      },
+      {
+        id: 'report_torin_ore',
+        journalEntry:
+          'I chipped 2 fresh Copper Ore right off the Ironpeak vein—and pale violet sparks glint inside the stone! Let me show Master Miner Torin.',
+        objectiveLabel: 'Show your freshly mined Copper Ore to Torin',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_miner',
+          buttonLabel: '[Ch. 2] Show your violet-flecked Copper Ore to Torin',
+          npcReply:
+            'Look at those violet sparks—that’s the same taint Elara saw in the slimes! Take this wrapped Ironpeak Ore Sample straight to Orin inside Orin’s Smithy in Valenhold!'
+        }
+      },
+      {
+        id: 'deliver_sample_orin',
+        journalEntry:
+          'Master Miner Torin wrapped the violet-flecked Ironpeak Ore Sample for furnace testing. I need to rush it to Orin the Forgemaster inside Orin’s Smithy in Valenhold.',
+        objectiveLabel: "Deliver the Ironpeak Ore Sample to Orin inside Orin's Smithy",
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_blacksmith',
+          itemTemplateId: 'quest_quarry_sample',
+          count: 1,
+          consume: true,
+          buttonLabel: '[Ch. 2] Test the Ironpeak Ore Sample in Orin’s Furnace',
+          missingHint: 'Speak to Master Miner Torin in Ironpeak Quarry after mining Copper Ore to receive the wrapped Ore Sample.',
+          npcReply:
+            'Crypt-resonance... the sealed heartstone beneath the Sunken Catacombs is stirring again! Take these 3 Starlight Stones and smoked rations—talk to me again when you are ready to temper your steel for Briarwood!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 220,
+      xp: 340,
+      skillXp: { fishing: 35, woodcutting: 35, mining: 35 },
+      items: [
+        { templateId: 'starlight_stone', quantity: 3 },
+        { templateId: 'grilled_perch', quantity: 2 }
+      ],
+      summaryLines: [
+        '1 Quest Point, 340 Hero XP & +35 Fishing / Woodcutting / Mining XP',
+        '3× Starlight Stone (for tempering gear at Orin’s Forge!)',
+        '2× Grilled Perch & 220 Gold'
+      ]
+    },
+    completionSummary:
+      'You investigated Barnaby’s Boathouse, fished Mirrorlake Pier, felled Whisperwood Oak, mined violet-flecked Ironpeak Copper, and uncovered the Crypt-resonance waking beneath Valenhold!'
+  },
+
+  quest_msq_03_forge_and_fang: {
+    id: 'quest_msq_03_forge_and_fang',
+    order: 0.3,
+    name: 'Ch. 3: Tempered Steel & Briar Fangs',
+    difficulty: 'novice',
+    category: 'story',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 3',
+    nextQuestId: 'quest_first_job_trial',
+    questPoints: 2,
+    shortSummary:
+      'Temper a piece of gear at Orin’s Starlight Forge, push past Whispering Meadows into Briarwood Thicket, slay 25 beasts, and report to Vex the Slayer Master.',
+    startNpcId: 'npc_blacksmith',
+    startNpcName: 'Orin the Forgemaster',
+    startZoneId: 'valenhold_forge',
+    startLocationHint: "Valenhold Haven — Orin's Smithy (Forge)",
+    startHint:
+      "Speak to Orin the Forgemaster inside Orin's Smithy after completing Ch. 2: Tools of the Realm (Lv. 6+).",
+    requirements: {
+      minLevel: 6,
+      completedQuests: ['quest_msq_02_tools_of_trade']
+    },
+    acceptDialogue: {
+      greeting:
+        'Whispering Meadows is soft turf next to the bramble hollow east of the brook. Timber Wolves and Briar Spiders split cheap iron in two—draw a fresh edge on my anvil first, then put your steel to work across Briarwood Thicket until twenty-five beasts are down.',
+      acceptLabel: 'Begin Main Story: Ch. 3 — Tempered Steel & Briar Fangs',
+      acceptedReply:
+        'Temper any gear piece +1 at my Starlight Forge, then march into Briarwood Thicket and cull 25 beasts before reporting to Vex the Slayer Master.'
+    },
+    stages: [
+      {
+        id: 'temper_gear',
+        journalEntry:
+          'Orin told me to temper any piece of equipment at his Starlight Forge (+1 or higher) before venturing into Briarwood Thicket.',
+        objectiveLabel: "Upgrade any gear piece +1 at Orin's Starlight Forge",
+        objective: {
+          kind: 'upgrade_item',
+          count: 1,
+          targetName: 'Gear Tempering'
+        }
+      },
+      {
+        id: 'enter_briarwood',
+        journalEntry:
+          'My gear is tempered! Now I must travel east through Whispering Meadows and cross into Briarwood Thicket (Lv. 9–18).',
+        objectiveLabel: 'Enter Briarwood Thicket (east of Whispering Meadows)',
+        objective: {
+          kind: 'visit_zone',
+          zoneId: 'briarwood_thicket',
+          zoneName: 'Briarwood Thicket'
+        }
+      },
+      {
+        id: 'clear_briarwood',
+        journalEntry:
+          'I have reached Briarwood Thicket! I need to defeat 25 Timber Wolves, Briar Spiders, or Briar Brutes to prove my tempered gear.',
+        objectiveLabel: 'Defeat 25 monsters in Briarwood Thicket',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'briarwood_thicket',
+          count: 25,
+          targetName: 'Briarwood Foes'
+        }
+      },
+      {
+        id: 'report_vex',
+        journalEntry:
+          'Briarwood Thicket could not stop me! Orin said to report my hunt to Vex the Slayer Master in Valenhold’s East Square.',
+        objectiveLabel: 'Report to Vex the Slayer Master in Valenhold Haven',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_slayer',
+          buttonLabel: '[Ch. 3] Report your Briarwood hunt to Vex',
+          npcReply:
+            'Twenty-five beasts in the brambles—now THAT is how you break in fresh steel! Take this 60% Weapon Scroll and Starlight Stones. Visit your Class Master for 1st Job at Lv.10, and return to me at Lv.20 to storm the Goblin Outpost!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 440,
+      xp: 1150,
+      items: [
+        { templateId: 'starlight_stone', quantity: 3 },
+        { templateId: 'scroll_60_atk', quantity: 1 }
+      ],
+      summaryLines: [
+        '2 Quest Points & 1,150 Hero XP',
+        '1× 60% Weapon Scroll (Bonus Attack/Magic!)',
+        '3× Starlight Stone & 440 Gold'
+      ]
+    },
+    completionSummary:
+      'You tempered your gear at Orin’s Forge, conquered 25 beasts of Briarwood Thicket, and earned Vex the Slayer Master’s respect!'
+  },
+
+  quest_msq_04_goblin_front: {
+    id: 'quest_msq_04_goblin_front',
+    order: 0.45,
+    name: 'Ch. 5: Breaking the Goblin Warband',
+    difficulty: 'novice',
+    category: 'story',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 5',
+    nextQuestId: 'quest_msq_05_crypt_expedition',
+    questPoints: 2,
+    shortSummary:
+      'Era 2 Opening: assault the Goblin Outpost south of Briarwood Thicket, defeat 35 Goblin Raiders, and reclaim 6 stolen Valenhold Supply Crates for Bram.',
+    startNpcId: 'npc_slayer',
+    startNpcName: 'Vex the Slayer Master',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Slayer Lodge (East Square)',
+    startHint:
+      'Speak to Vex the Slayer Master in Valenhold Haven after completing Ch. 3: Tempered Steel & Briar Fangs (Lv. 20+).',
+    requirements: {
+      minLevel: 20,
+      completedQuests: ['quest_msq_03_forge_and_fang']
+    },
+    acceptDialogue: {
+      greeting:
+        'Bram’s supply caravans keep getting ambushed along the southern trail. Goblin Footmen and Raiders have built a stockade right past Briarwood Thicket. March into Goblin Outpost, cut down 35 raiders, and haul 6 stolen Valenhold Supply Crates back to Bram!',
+      acceptLabel: 'Begin Main Story: Ch. 5 — Breaking the Goblin Warband',
+      acceptedReply:
+        'Head through Briarwood Thicket into Goblin Outpost (Lv. 21–30). Defeat 35 raiders, reclaim 6 Supply Crates in your Quest Bag, and return them to Bram!'
+    },
+    stages: [
+      {
+        id: 'slay_goblins',
+        journalEntry:
+          'Vex sent me into Goblin Outpost (south of Briarwood Thicket) to defeat 35 raiders and recover 6 stolen Valenhold Supply Crates.',
+        objectiveLabel: 'Defeat 35 raiders in Goblin Outpost',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'goblin_outpost',
+          count: 35,
+          targetName: 'Goblin Outpost Raiders'
+        }
+      },
+      {
+        id: 'deliver_crates_bram',
+        journalEntry:
+          'I broke the Goblin Outpost skirmishers! Now I should deliver 6 reclaimed Valenhold Supply Crates to Bram the Quartermaster.',
+        objectiveLabel: 'Deliver 6 Valenhold Supply Crates to Bram in Valenhold',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_merchant',
+          itemTemplateId: 'quest_stolen_supply_crate',
+          count: 6,
+          consume: true,
+          buttonLabel: '[Ch. 4] Return 6 Valenhold Supply Crates to Bram',
+          missingHint:
+            'Defeat raiders in Goblin Outpost until you have 6 Valenhold Supply Crates in your Quest tab!',
+          npcReply:
+            'You saved half my inventory AND the southern road! Take these Starlight Stones, a Warding Charm, and potions. Lyra the Gatekeeper by the North Gatehouse is asking for you — she’s organizing an expedition into the Sunken Catacombs and Moonlit Crypt!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 820,
+      xp: 2800,
+      items: [
+        { templateId: 'starlight_stone', quantity: 4 },
+        { templateId: 'safe_charm', quantity: 1 },
+        { templateId: 'health_potion', quantity: 6 }
+      ],
+      summaryLines: [
+        '2 Quest Points & 2,800 Hero XP',
+        '4× Starlight Stone & 1× Warding Charm',
+        '6× Crimson Potion & 820 Gold'
+      ]
+    },
+    completionSummary:
+      'You shattered the Goblin Outpost warband and returned Bram’s stolen supply crates, opening the road to Sunken Catacombs!'
+  },
+
+  quest_msq_05_crypt_expedition: {
+    id: 'quest_msq_05_crypt_expedition',
+    order: 0.55,
+    name: 'Ch. 6: Trial of the Sunken Sanctum',
+    difficulty: 'intermediate',
+    category: 'story',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 6',
+    nextQuestId: 'quest_msq_ashen_vanguard',
+    questPoints: 3,
+    shortSummary:
+      'Era 2 Finale: brave the Sunken Catacombs, clear 30 undead, complete the Sunken Sanctum Party Quest (Lv. 28–40, solo or with friends!), and topple the Abyssal Archlich!',
+    startNpcId: 'npc_pq',
+    startNpcName: 'Lyra the Gatekeeper',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — North Gatehouse',
+    startHint:
+      'Speak to Lyra the Gatekeeper in northern Valenhold Haven after completing Ch. 5: Breaking the Goblin Warband (Lv. 28+).',
+    requirements: {
+      minLevel: 28,
+      completedQuests: ['quest_msq_04_goblin_front']
+    },
+    acceptDialogue: {
+      greeting:
+        'You have come far since Starfall Isle — now faces a true crypt trial! Undead stir in the Sunken Catacombs beyond Goblin Outpost, and the Abyssal Archlich commands them from inside the Sunken Sanctum Party Quest. Purge 30 undead in the Catacombs, then enter the Sunken Sanctum PQ (Lv. 28–40, solo or with a party!) and defeat its boss!',
+      acceptLabel: 'Begin Era 2 Finale: Ch. 6 — Trial of the Sunken Sanctum',
+      acceptedReply:
+        'Clear 30 undead in Sunken Catacombs (Lv. 31–40) first, then speak with me to launch the Sunken Sanctum Party Quest and topple the Abyssal Archlich!'
+    },
+    stages: [
+      {
+        id: 'purge_catacombs_msq',
+        journalEntry:
+          'Lyra sent me beyond Goblin Outpost into Sunken Catacombs (Lv. 31–40) to thin out 30 restless undead.',
+        objectiveLabel: 'Defeat 30 undead in Sunken Catacombs',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'sunken_catacombs',
+          count: 30,
+          targetName: 'Sunken Catacombs Undead'
+        }
+      },
+      {
+        id: 'clear_moonlit_pq',
+        journalEntry:
+          'The outer Catacombs are cleared! Now I must speak with Lyra the Gatekeeper to enter the Sunken Sanctum Party Quest (Lv. 28–40, solo or party) and defeat the Abyssal Archlich.',
+        objectiveLabel: 'Complete the Sunken Sanctum Party Quest (via Lyra)',
+        objective: {
+          kind: 'complete_pq',
+          pqId: 'sunken_sanctum',
+          count: 1,
+          targetName: 'Sunken Sanctum PQ'
+        }
+      },
+      {
+        id: 'report_lyra_msq',
+        journalEntry:
+          'The Abyssal Archlich has fallen and the Sunken Sanctum is cleared! I should return to Lyra the Gatekeeper to claim my reward.',
+        objectiveLabel: 'Return to Lyra the Gatekeeper in Valenhold Haven',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_pq',
+          buttonLabel: '[Ch. 5] Claim Crypt Champion Ring from Lyra',
+          npcReply:
+            'Incredible! You cleared the Catacombs and stood triumphant over the Crypt Warden. Accept this Crypt Guardian Ring — your Class Master is waiting to guide your Job Mastery!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 3,
+      gold: 1250,
+      xp: 4600,
+      items: [
+        { templateId: 'pq_guardian_ring', quantity: 1 },
+        { templateId: 'starlight_stone', quantity: 5 },
+        { templateId: 'safe_charm', quantity: 1 }
+      ],
+      summaryLines: [
+        '3 Quest Points & 4,600 Hero XP',
+        'Rare Crypt Guardian Ring (PQ Champion Ring)',
+        '5× Starlight Stone, 1× Warding Charm & 1,250 Gold'
+      ]
+    },
+    completionSummary:
+      'You purged the Sunken Catacombs, conquered the Moonlit Crypt Party Quest, and earned the Crypt Guardian Ring!'
+  },
+
+  quest_line_and_lure: {
+    id: 'quest_line_and_lure',
+    order: 1,
+    name: 'Line & Lure',
+    difficulty: 'novice',
+    category: 'skilling',
+    questPoints: 1,
+    shortSummary: 'Recover Old Barnaby’s lost brass lures from Whispering Meadows slimes and string your very first Fishing Pole.',
+    startNpcId: 'npc_angler',
+    startNpcName: 'Old Barnaby the Angler',
+    startZoneId: 'mirrorlake',
+    startLocationHint: 'Mirrorlake Shores (East Shore)',
+    startHint: 'I can start this quest by speaking to Old Barnaby the Angler on the eastern shore of Mirrorlake Shores (west of Valenhold).',
+    requirements: {},
+    acceptDialogue: {
+      greeting:
+        "Thinking of wetting a line on Mirrorlake? I'd rig you a pole right now, only a pack of meadow slimes crept onto my drying rack last night and gulped down half my brass spoons—and my last spool of linen line went brittle in the frost.",
+      acceptLabel: 'Start Quest: Line & Lure',
+      acceptedReply:
+        'Good lad! Clear out 12 Emerald Slimes in Whispering Meadows to dig my brass lures back out, then stop by Bram in Valenhold for fresh waxed twine.'
+    },
+    stages: [
+      {
+        id: 'slimes',
+        journalEntry:
+          'Old Barnaby asked me to clear out 12 Emerald Slimes in Whispering Meadows (east of Valenhold) to recover his swallowed brass lures.',
+        objectiveLabel: 'Defeat 12 Emerald Slimes in Whispering Meadows',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'emerald_slime',
+          zoneId: 'meadows',
+          count: 12,
+          targetName: 'Emerald Slimes'
+        }
+      },
+      {
+        id: 'bram_line',
+        journalEntry:
+          'I recovered Barnaby’s brass lures! Next, I should speak with Bram the Quartermaster in Valenhold Haven for a spool of waxed fishing line.',
+        objectiveLabel: 'Get Waxed Fishing Line from Bram the Quartermaster (Valenhold)',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_merchant',
+          buttonLabel: '[Line & Lure] Ask Bram for Barnaby’s Waxed Twine',
+          npcReply:
+            'Barnaby snapped another line? Haha—here, take a spool of my finest waxed twine on the house. Tell the old sea dog to save me a perch!'
+        }
+      },
+      {
+        id: 'barnaby_return',
+        journalEntry:
+          'Bram gave me a spool of waxed twine. I should return to Old Barnaby the Angler at Mirrorlake Shores to assemble my Fishing Pole.',
+        objectiveLabel: 'Return to Old Barnaby at Mirrorlake Shores',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_angler',
+          buttonLabel: '[Line & Lure] Hand Barnaby the Brass Lures & Waxed Twine',
+          npcReply:
+            'Fine work! With those lures and Bram’s twine, this Ash Fishing Pole is yours. My angling shop is now open to you whenever you are ready to upgrade!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 110,
+      xp: 165,
+      skillXp: { fishing: 85 },
+      items: [{ templateId: 'wooden_fishing_pole', quantity: 1 }],
+      unlocks: ['fishing_poles'],
+      summaryLines: [
+        '1 Quest Point & 165 Hero XP',
+        'Ash Fishing Pole (your first rod)',
+        'Unlocks purchasing Tier 1–3 Fishing Poles',
+        '85 Fishing XP & 110 Gold'
+      ]
+    },
+    completionSummary:
+      'You recovered Old Barnaby’s brass lures, fetched waxed twine from Bram, and earned your first Ash Fishing Pole—unlocking Fishing across the realm!'
+  },
+
+  quest_woodsmans_edge: {
+    id: 'quest_woodsmans_edge',
+    order: 2,
+    name: "The Woodsman's Edge",
+    difficulty: 'novice',
+    category: 'skilling',
+    questPoints: 1,
+    shortSummary: 'Commission a tempered iron head from Orin and harvest 6 spools of Briar Spider Silk to wrap your first Timber Guild Hatchet.',
+    startNpcId: 'npc_woodsman',
+    startNpcName: 'Forester Rowan',
+    startZoneId: 'whisperwood',
+    startLocationHint: 'Whisperwood Grove (Central Camp)',
+    startHint: 'I can start this quest by speaking to Forester Rowan at the central camp in Whisperwood Grove (north-east of Valenhold).',
+    requirements: {},
+    acceptDialogue: {
+      greeting:
+        "You can tell a green lumberjack by the blisters on his thumbs. Whisperwood oak splits cheap blades in half—if you want a real Timber Guild hatchet, go ask Orin to quench a proper iron wedge, then we'll bind the ash haft right.",
+      acceptLabel: "Start Quest: The Woodsman's Edge",
+      acceptedReply:
+        'Head down to Orin’s Smithy in Valenhold first—tell him Rowan needs one of his high-carbon hatchet wedges.'
+    },
+    stages: [
+      {
+        id: 'orin_head',
+        journalEntry:
+          'Forester Rowan sent me to speak with Orin the Forgemaster inside Orin’s Smithy in Valenhold about forging a tempered hatchet head.',
+        objectiveLabel: "Speak to Orin inside Orin's Smithy (Valenhold)",
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_blacksmith',
+          buttonLabel: "[Woodsman's Edge] Request a Tempered Hatchet Head for Rowan",
+          npcReply:
+            "Rowan's sending fresh timber hands again? Good—I kept an iron wedge cooling in the oil trough just for him. One catch: bare ash slips straight out of sweaty palms. Bring Rowan 6 spools of Briar Spider Silk from the bramble woods so he can whip-wrap the grip tight."
+        }
+      },
+      {
+        id: 'rowan_return',
+        journalEntry:
+          'Orin gave me the tempered iron hatchet head, but the ash handle needs tough grip wrapping. I should hunt Briar Spiders in Briarwood Thicket or Spider Hollow for 6 spools of Briar Spider Silk and bring them to Forester Rowan.',
+        objectiveLabel: 'Deliver 6 Briar Spider Silk to Forester Rowan (Whisperwood)',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_woodsman',
+          itemTemplateId: 'spider_silk_spool',
+          count: 6,
+          consume: true,
+          buttonLabel: "[Woodsman's Edge] Deliver 6 Briar Spider Silk & Hatchet Head to Rowan",
+          missingHint:
+            'Hunt Briar Spiders in Briarwood Thicket (or Spider Hollow) until you have 6× Briar Spider Silk in your Bag—extra spools also craft bows, rods & armor!',
+          npcReply:
+            'Now THAT is silk worth its weight in iron—tacky in rain, smooth in dry air, and every bowyer and angler in Valenhold begs for spare spools! Take this Iron Hatchet and welcome to the Timber Guild.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 165,
+      xp: 320,
+      skillXp: { woodcutting: 95 },
+      items: [{ templateId: 'iron_hatchet', quantity: 1 }],
+      unlocks: ['woodcutting_axes'],
+      summaryLines: [
+        '1 Quest Point & 320 Hero XP',
+        'Iron Hatchet (your first Timber Guild axe)',
+        'Unlocks purchasing Tier 1–3 Woodcutting Axes',
+        '95 Woodcutting XP & 165 Gold'
+      ]
+    },
+    completionSummary:
+      'With Orin’s tempered steel and 6 spools of real Briar Spider Silk, Forester Rowan bound your first Iron Hatchet—unlocking Woodcutting and Timber Guild axes!'
+  },
+
+  quest_starlight_cove: {
+    id: 'quest_starlight_cove',
+    order: 3,
+    name: 'Lantern of Starlight Cove',
+    difficulty: 'intermediate',
+    category: 'exploration',
+    questPoints: 2,
+    shortSummary:
+      'Combine fishing, woodcutting, and campfire cooking to rekindle the sealed Moonlit Crossing on Mirrorlake’s South Pier.',
+    startNpcId: 'npc_healer',
+    startNpcName: 'Sister Elara',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven (Sanctuary)',
+    startHint:
+      'I can start this quest by speaking to Sister Elara in Valenhold Haven after completing "Line & Lure" and "The Woodsman\'s Edge".',
+    requirements: {
+      completedQuests: ['quest_line_and_lure', 'quest_woodsmans_edge']
+    },
+    acceptDialogue: {
+      greeting:
+        'Now that you wield both rod and axe, listen closely: the ancient crossing on Mirrorlake’s southern pier leads to Starlight Cove—a secluded twilight sanctuary. Its lantern only awakens for a true hearth offering cooked by your own hands.',
+      acceptLabel: 'Start Quest: Lantern of Starlight Cove',
+      acceptedReply:
+        'Catch a Silver Perch, chop fresh Oak Timber, grill them together over any campfire hearth, and bring the warm dish back to me.'
+    },
+    stages: [
+      {
+        id: 'catch_perch',
+        journalEntry:
+          'Sister Elara told me of the sealed crossing to Starlight Cove. First, I must catch a Raw Silver Perch from Mirrorlake Shores or the Village Pond.',
+        objectiveLabel: 'Catch a Raw Silver Perch',
+        objective: {
+          kind: 'gather_fish',
+          fishTemplateId: 'raw_perch',
+          count: 1,
+          targetName: 'Raw Silver Perch'
+        }
+      },
+      {
+        id: 'chop_oak',
+        journalEntry:
+          'I caught a fresh Silver Perch. Next, I need to chop an Oak Log in Whisperwood Grove to kindle a cooking fire.',
+        objectiveLabel: 'Chop an Oak Log in Whisperwood Grove',
+        objective: {
+          kind: 'chop_tree',
+          logTemplateId: 'oak_log',
+          count: 1,
+          targetName: 'Oak Log'
+        }
+      },
+      {
+        id: 'cook_perch',
+        journalEntry:
+          'With both Silver Perch and Oak Timber gathered, I should cook Grilled Silver Perch at any Campfire Hearth.',
+        objectiveLabel: 'Cook Grilled Silver Perch at a Campfire Hearth',
+        objective: {
+          kind: 'cook_recipe',
+          recipeId: 'cook_grilled_perch',
+          outputTemplateId: 'grilled_perch',
+          count: 1,
+          targetName: 'Grilled Silver Perch'
+        }
+      },
+      {
+        id: 'deliver_perch',
+        journalEntry:
+          'My Grilled Silver Perch is freshly cooked and steaming! I should deliver it to Sister Elara in Valenhold Haven to rekindle the Moonlit Crossing.',
+        objectiveLabel: 'Deliver Grilled Silver Perch to Sister Elara (Valenhold)',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_healer',
+          itemTemplateId: 'grilled_perch',
+          count: 1,
+          consume: true,
+          buttonLabel: '[Lantern of Starlight Cove] Offer Grilled Silver Perch to Sister Elara',
+          missingHint: 'You need 1× Grilled Silver Perch in your Bag to make the hearth offering.',
+          npcReply:
+            'The warmth of your craft stirs the old ward! Look—the Moonlit Crossing on Mirrorlake’s southern pier now shines open. Starlight Cove awaits you!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 210,
+      xp: 260,
+      skillXp: { cooking: 140 },
+      items: [{ templateId: 'seared_trout', quantity: 2 }],
+      unlocks: ['zone_starlight_cove'],
+      summaryLines: [
+        '2 Quest Points & 260 Hero XP',
+        'Unlocks Starlight Cove (Mirrorlake South Pier Portal)',
+        '2× Seared Brook Trout (bindable to Q / E)',
+        '140 Cooking XP & 210 Gold'
+      ]
+    },
+    completionSummary:
+      'Your hearth offering rekindled the Moonlit Crossing! The sealed portal on Mirrorlake Shores’ southern pier now opens to Starlight Cove—home to deep-water pools, Elderwood groves, and the Starlight Hearth.'
+  },
+
+  quest_pick_and_spark: {
+    id: 'quest_pick_and_spark',
+    order: 4,
+    name: 'Pick & Spark',
+    difficulty: 'novice',
+    category: 'skilling',
+    questPoints: 1,
+    shortSummary: 'Help Master Miner Torin forge a balanced Quarry Pickaxe with Orin’s bronze head and 5 Timberwolf Pelts to unlock Mining & Smithing.',
+    startNpcId: 'npc_miner',
+    startNpcName: 'Master Miner Torin',
+    startZoneId: 'ironpeak',
+    startLocationHint: 'Ironpeak Quarry (Central Furnace)',
+    startHint: 'I can start this quest by speaking to Master Miner Torin in Ironpeak Quarry (north-west of Valenhold).',
+    requirements: {},
+    acceptDialogue: {
+      greeting:
+        'Got an itch to split Ironpeak rock, eh? A stubborn mithril rib snapped two of my spare picks clean through this week. Fetch a fresh quenched head from Orin and heavy wolf-hide wraps for the haft, and the first Bronze Pickaxe is yours.',
+      acceptLabel: 'Start Quest: Pick & Spark',
+      acceptedReply:
+        'Start south at Orin’s Smithy in Valenhold—tell him Torin needs his heavy quarry temper.'
+    },
+    stages: [
+      {
+        id: 'orin_pickhead',
+        journalEntry:
+          'Master Miner Torin asked me to fetch a quenched bronze pick head from Orin the Forgemaster inside Orin’s Smithy in Valenhold.',
+        objectiveLabel: "Ask Orin for a Quenched Pick Head (Orin's Smithy)",
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_blacksmith',
+          buttonLabel: '[Pick & Spark] Request Torin’s Quenched Pick Head',
+          npcReply:
+            'Torin sheared another pick on the iron shelves? Hah—I pour them double-thick just for him. Take this bronze head, and bring Torin 5 Timberwolf Pelts from Briarwood Thicket so the shock won’t splinter his hickory handle.'
+        }
+      },
+      {
+        id: 'torin_return',
+        journalEntry:
+          'Orin forged the bronze pick head! Now I should hunt Timber Wolves in Briarwood Thicket for 5 Timberwolf Pelts and deliver them to Master Miner Torin in Ironpeak Quarry.',
+        objectiveLabel: 'Deliver 5 Timberwolf Pelts to Master Miner Torin (Ironpeak)',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_miner',
+          itemTemplateId: 'timberwolf_pelt',
+          count: 5,
+          consume: true,
+          buttonLabel: '[Pick & Spark] Deliver 5 Timberwolf Pelts & Pick Head to Torin',
+          missingHint:
+            'Hunt Timber Wolves in Briarwood Thicket until you have 5× Timberwolf Pelt in your Bag—extra pelts also craft Timberwolf Cloaks & Briarstalker armor!',
+          npcReply:
+            'Thick winter pelts and Orin’s heavy bronze—sturdy as mountain granite! Here is your Bronze Pickaxe, and my quarry outfitter stock of Iron, Mithril, and Starlight picks is open whenever your Mining climbs!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 185,
+      xp: 340,
+      skillXp: { mining: 95, smithing: 65 },
+      items: [{ templateId: 'bronze_pickaxe', quantity: 1 }],
+      unlocks: ['mining_picks'],
+      summaryLines: [
+        '1 Quest Point & 340 Hero XP',
+        'Bronze Pickaxe (your first mining tool)',
+        'Unlocks purchasing Tier 1–4 Pickaxes',
+        '95 Mining XP, 65 Smithing XP & 185 Gold'
+      ]
+    },
+    completionSummary:
+      'You assembled your first Bronze Pickaxe with Orin’s tempered head and 5 Timberwolf Pelts—unlocking Mining across Ironpeak Quarry and Smithing at the Foundry!'
+  },
+
+  quest_herbalist_mortar: {
+    id: 'quest_herbalist_mortar',
+    order: 5,
+    name: "Apothecary's Mortar",
+    difficulty: 'novice',
+    category: 'skilling',
+    questPoints: 1,
+    shortSummary:
+      'Forage wild Sunleaf Herbs and brew your first Elixir of Might at the Valenhold Alchemy Cauldron to master Herblore & Runecrafting.',
+    startNpcId: 'npc_merchant',
+    startNpcName: 'Bram the Quartermaster',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven (Provisioner Shop)',
+    startHint: 'I can start this quest by speaking to Bram the Quartermaster in south-east Valenhold Haven.',
+    requirements: {},
+    acceptDialogue: {
+      greeting:
+        'Our apothecary cauldron is simmering again! Wild Sunleaf Herbs grow right here in Valenhold and out in Whispering Meadows. Care to learn the art of Herblore elixirs and Runic attunement?',
+      acceptLabel: "Start Quest: Apothecary's Mortar",
+      acceptedReply:
+        'Wonderful! Forage 2 Sunleaf Herbs from the green herb patches nearby, then brew an Elixir of Might at the Alchemy Cauldron by the Sanctuary.'
+    },
+    stages: [
+      {
+        id: 'forage_sunleaf',
+        journalEntry:
+          'Bram the Quartermaster asked me to forage 2 Sunleaf Herbs from herb patches in Valenhold Haven or Whispering Meadows.',
+        objectiveLabel: 'Forage 2 Sunleaf Herbs',
+        objective: {
+          kind: 'gather_herb',
+          herbTemplateId: 'sunleaf_herb',
+          count: 2,
+          targetName: 'Sunleaf Herbs'
+        }
+      },
+      {
+        id: 'brew_might',
+        journalEntry:
+          'I gathered fresh Sunleaf Herbs. Next, I should brew an Elixir of Might at the Valenhold Alchemy Cauldron.',
+        objectiveLabel: 'Brew 1 Elixir of Might at an Alchemy Cauldron',
+        objective: {
+          kind: 'brew_elixir',
+          recipeId: 'brew_elixir_might',
+          outputTemplateId: 'elixir_might',
+          count: 1,
+          targetName: 'Elixir of Might'
+        }
+      },
+      {
+        id: 'bram_return',
+        journalEntry:
+          'My Elixir of Might is brewed and glowing! I should return to Bram the Quartermaster in Valenhold Haven.',
+        objectiveLabel: 'Return to Bram the Quartermaster in Valenhold Haven',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_merchant',
+          buttonLabel: "[Apothecary's Mortar] Present the Freshly Brewed Elixir",
+          npcReply:
+            'Pure golden clarity! Take these Scholar Elixirs (+25% XP) and Waystone Runes—remember to attune Rune Essence at the Runic Altar across the square whenever you need travel or warding runes!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 90,
+      xp: 75,
+      skillXp: { herblore: 65, runecrafting: 45 },
+      items: [
+        { templateId: 'elixir_scholar', quantity: 2 },
+        { templateId: 'waystone_rune', quantity: 2 }
+      ],
+      summaryLines: [
+        '1 Quest Point',
+        '2× Elixir of the Scholar (+25% All XP!)',
+        '2× Waystone Rune (resets Teleport cooldowns)',
+        '65 Herblore XP, 45 Runecrafting XP & 90 Gold'
+      ]
+    },
+    completionSummary:
+      'You mastered the basics of Herblore at the Valenhold Alchemy Cauldron, earning Scholar Elixirs and Waystone Runes from Bram!'
+  },
+
+  quest_msq_ashen_vanguard: {
+    id: 'quest_msq_ashen_vanguard',
+    order: 5.5,
+    name: 'March of the Ashen Vanguard',
+    difficulty: 'intermediate',
+    category: 'story',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 6.5',
+    nextQuestId: 'quest_sands_of_compass',
+    questPoints: 2,
+    shortSummary:
+      'Era 3 Warfront Storyline: rally with Vanguard Marshal Kaelen in Ashen Ruins, shatter the Orc Marauder vanguard, push into Ashen Citadel, and open the eastern gate to Sunscorched Dunes.',
+    startNpcId: 'npc_kaelen',
+    startNpcName: 'Vanguard Marshal Kaelen',
+    startZoneId: 'ruins',
+    startLocationHint: 'Ashen Ruins — Northern Vanguard Camp',
+    startHint:
+      'Travel south from Valenhold Haven into Ashen Ruins (Lv. 41–50) and speak to Vanguard Marshal Kaelen once you reach Level 42.',
+    requirements: {
+      minLevel: 42
+    },
+    acceptDialogue: {
+      greeting:
+        'Good steel arrives at last! Orc Marauders and Ember Imps have overrun Ashen Ruins, and Dreadblades hold Ashen Citadel to the south—cutting off our caravan road to Sunscorched Dunes. Will you spearhead the breakthrough?',
+      acceptLabel: 'Begin Era 3 Story: March of the Ashen Vanguard',
+      acceptedReply:
+        'Break the Orc Marauders and Ember Imps here in Ashen Ruins first, then press south into Ashen Citadel and report back once the road east stands open!'
+    },
+    stages: [
+      {
+        id: 'clear_ruins_front',
+        journalEntry:
+          'Vanguard Marshal Kaelen asked me to push back 8 Orc Marauders or Ember Imps contesting the courtyard of Ashen Ruins.',
+        objectiveLabel: 'Defeat 8 foes in Ashen Ruins',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'ruins',
+          count: 8,
+          targetName: 'Ashen Ruins Foes'
+        }
+      },
+      {
+        id: 'breach_ashen_citadel',
+        journalEntry:
+          'Ashen Ruins is steadied! Next I must march south into Ashen Citadel and defeat 6 Crypt Dreadblades or Ashen Golems blocking the eastern desert gate.',
+        objectiveLabel: 'Defeat 6 foes in Ashen Citadel',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'ashen_citadel',
+          count: 6,
+          targetName: 'Ashen Citadel Vanguard'
+        }
+      },
+      {
+        id: 'report_kaelen_vanguard',
+        journalEntry:
+          'The Ashen Citadel blockade is broken and the eastern road to Sunscorched Dunes is clear! I should report back to Vanguard Marshal Kaelen in Ashen Ruins.',
+        objectiveLabel: 'Return to Vanguard Marshal Kaelen in Ashen Ruins',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_kaelen',
+          buttonLabel: '[Ashen Vanguard] Report Citadel Road Secured',
+          npcReply:
+            'Masterfully fought! Our desert couriers can ride east into Sunscorched Dunes once more. Take this Emberforged Titan Core and Vanguard cache—Lyra at Valenhold Guild Hall has urgent word from Nomad Sage Zahra!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 1350,
+      xp: 4800,
+      skillXp: { smithing: 220 },
+      items: [
+        { templateId: 'ashen_titan_core', quantity: 1 },
+        { templateId: 'starlight_stone', quantity: 4 },
+        { templateId: 'safe_charm', quantity: 1 }
+      ],
+      summaryLines: [
+        '2 Quest Points & 4,800 Character XP',
+        '1× Emberforged Titan Core (Forges Lv.56 Era 3 Masterworks!)',
+        '4× Starlight Stone, 1× Warding Charm, 220 Smithing XP & 1,350 Gold'
+      ]
+    },
+    completionSummary:
+      'You broke the Ashen Ruins and Ashen Citadel blockade alongside Vanguard Marshal Kaelen, earning an Emberforged Titan Core and clearing the caravan pass to Sunscorched Dunes!'
+  },
+
+  quest_sands_of_compass: {
+    id: 'quest_sands_of_compass',
+    order: 6,
+    name: 'Sands of the Compass',
+    difficulty: 'intermediate',
+    category: 'story',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 7',
+    nextQuestId: 'quest_crown_of_frostpeak',
+    questPoints: 2,
+    shortSummary:
+      'Chapter I of the Outer Realms saga: journey through Ashen Ruins and Ashen Citadel into the Sunscorched Dunes, aid Nomad Sage Zahra, and earn the Sunrunner Strider mount!',
+    startNpcId: 'npc_pq',
+    startNpcName: 'Lyra the Gatekeeper',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven (Guild Hall)',
+    startHint:
+      'I can begin Chapter I of the Outer Realms storyline by speaking to Lyra the Gatekeeper in northern Valenhold Haven once I reach Level 60.',
+    requirements: {
+      minLevel: 60
+    },
+    acceptDialogue: {
+      greeting:
+        'A desert courier arrived at dawn from beyond the Ashen Citadel! Nomad Sage Zahra reports that the Sunfire Compass of the Mirage Oasis has been fractured by Dune Scorpions and rogue Sand Djinns.',
+      acceptLabel: 'Start Story Quest: Sands of the Compass',
+      acceptedReply:
+        'Travel south through Ashen Ruins and Ashen Citadel, then cross east into Sunscorched Dunes. Find Nomad Sage Zahra at the Mirage Oasis!'
+    },
+    stages: [
+      {
+        id: 'meet_zahra',
+        journalEntry:
+          'Lyra the Gatekeeper asked me to travel through Ashen Citadel into Sunscorched Dunes and meet Nomad Sage Zahra at the Mirage Oasis.',
+        objectiveLabel: 'Speak to Nomad Sage Zahra in Sunscorched Dunes',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_zahra',
+          buttonLabel: '[Sands of the Compass] Report from Valenhold Guild Hall',
+          npcReply:
+            'Blessed be the breeze that brought you! Dune Scorpions stole the compass needle into the outer sands, and Sand Djinns guard the crystal bezel. Clear 3 Dune Scorpions first!'
+        }
+      },
+      {
+        id: 'kill_scorpions',
+        journalEntry:
+          'Nomad Sage Zahra sent me into the outer dunes to defeat 3 Dune Scorpions and recover the solar needle.',
+        objectiveLabel: 'Defeat 3 Dune Scorpions in Sunscorched Dunes',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'dune_scorpion',
+          zoneId: 'sunscorched_dunes',
+          count: 3,
+          targetName: 'Dune Scorpions'
+        }
+      },
+      {
+        id: 'kill_djinns',
+        journalEntry:
+          'I recovered the solar needle from the Dune Scorpions! Next, I must defeat 2 Sand Djinns to reclaim the crystal bezel.',
+        objectiveLabel: 'Defeat 2 Sand Djinns in Sunscorched Dunes',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'sand_djinn',
+          zoneId: 'sunscorched_dunes',
+          count: 2,
+          targetName: 'Sand Djinns'
+        }
+      },
+      {
+        id: 'return_zahra',
+        journalEntry:
+          'Both pieces of the Sunfire Compass are in my hands! I should return to Nomad Sage Zahra at the Mirage Oasis.',
+        objectiveLabel: 'Return to Nomad Sage Zahra in Sunscorched Dunes',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_zahra',
+          buttonLabel: '[Sands of the Compass] Restore the Sunfire Compass',
+          npcReply:
+            'The compass aligns once more—pointing straight north toward the frozen crown of Frostpeak Summit! Take this Sunfire Compass Amulet and my swiftest Sunrunner Strider mount!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 1650,
+      xp: 6200,
+      skillXp: { herblore: 260 },
+      items: [{ templateId: 'sunfire_amulet', quantity: 1 }],
+      rewardMountId: 'sand_strider',
+      summaryLines: [
+        '2 Quest Points & 6,200 Character XP',
+        'Mount Unlocked: Sunrunner Strider (+40% Move Speed!)',
+        'Epic Lv.66 Sunfire Compass Amulet',
+        '260 Herblore XP & 1,650 Gold'
+      ]
+    },
+    completionSummary:
+      'You restored the Sunfire Compass for Nomad Sage Zahra, unlocking the swift Sunrunner Strider mount and pointing the way north to Frostpeak Summit!'
+  },
+
+  quest_crown_of_frostpeak: {
+    id: 'quest_crown_of_frostpeak',
+    order: 7,
+    name: 'Crown of Frostpeak',
+    difficulty: 'experienced',
+    category: 'story',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 8',
+    nextQuestId: 'quest_caldera_reckoning',
+    questPoints: 3,
+    shortSummary:
+      'Chapter II of the Outer Realms saga: ascend to Frostpeak Summit, stand with Frostwarden Eirik against Glacier Wyrms, and claim the Epic Frostcrown Mantle.',
+    startNpcId: 'npc_zahra',
+    startNpcName: 'Nomad Sage Zahra',
+    startZoneId: 'sunscorched_dunes',
+    startLocationHint: 'Sunscorched Dunes (Mirage Oasis)',
+    startHint:
+      'I can start Chapter II by speaking to Nomad Sage Zahra in Sunscorched Dunes at Level 80+ after completing "Sands of the Compass".',
+    requirements: {
+      minLevel: 80,
+      completedQuests: ['quest_sands_of_compass']
+    },
+    acceptDialogue: {
+      greeting:
+        'Look at the Sunfire Compass—its needle trembles toward the northern peaks! A glacial storm gathers atop Frostpeak Summit. Frostwarden Eirik needs a champion to break the wyrm blockade and seal the alpine altar.',
+      acceptLabel: 'Start Story Quest: Crown of Frostpeak',
+      acceptedReply:
+        'Climb north from Ironpeak Quarry up the alpine pass and speak to Frostwarden Eirik on Frostpeak Summit!'
+    },
+    stages: [
+      {
+        id: 'meet_eirik',
+        journalEntry:
+          'Nomad Sage Zahra sent me north via Ironpeak Quarry to Frostpeak Summit to meet Frostwarden Eirik at the Alpine Watch.',
+        objectiveLabel: 'Speak to Frostwarden Eirik on Frostpeak Summit',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_eirik',
+          buttonLabel: '[Crown of Frostpeak] Offer Aid from Zahra & Valenhold',
+          npcReply:
+            'Thank the aurora! Frost Yetis have smashed the outer cairns and Glacier Wyrms circle the peak. Push back 3 Frost Yetis first so our expedition can breathe!'
+        }
+      },
+      {
+        id: 'kill_yetis',
+        journalEntry:
+          'Frostwarden Eirik asked me to defeat 3 Frost Yetis across the snowfields of Frostpeak Summit.',
+        objectiveLabel: 'Defeat 3 Frost Yetis on Frostpeak Summit',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'frost_yeti',
+          zoneId: 'frostpeak_summit',
+          count: 3,
+          targetName: 'Frost Yetis'
+        }
+      },
+      {
+        id: 'kill_wyrms',
+        journalEntry:
+          'The Frost Yetis retreated! Next, I must defeat 2 Glacier Wyrms circling the frozen alpine lake.',
+        objectiveLabel: 'Defeat 2 Glacier Wyrms on Frostpeak Summit',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'glacier_wyrm',
+          zoneId: 'frostpeak_summit',
+          count: 2,
+          targetName: 'Glacier Wyrms'
+        }
+      },
+      {
+        id: 'attune_rune',
+        journalEntry:
+          'With the wyrms broken, I need to attune any Rune at a Runic Altar (such as the Frostpeak Runic Altar or Valenhold Altar) to stabilize the summit beacon.',
+        objectiveLabel: 'Craft 1 Rune at any Runic Altar',
+        objective: {
+          kind: 'craft_rune',
+          count: 1,
+          targetName: 'Runic Attunement'
+        }
+      },
+      {
+        id: 'return_eirik',
+        journalEntry:
+          'The summit rune resonates with clear starlight! I should return to Frostwarden Eirik to complete the expedition.',
+        objectiveLabel: 'Return to Frostwarden Eirik on Frostpeak Summit',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_eirik',
+          buttonLabel: '[Crown of Frostpeak] Ignite the Frostpeak Beacon',
+          npcReply:
+            'The aurora shines calm across the peaks! You have defended Valenhold from desert sands to alpine frost. Wear this Frostcrown Summit Mantle with pride, champion!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 3,
+      gold: 2600,
+      xp: 12400,
+      skillXp: { runecrafting: 320, herblore: 260 },
+      items: [
+        { templateId: 'frostcrown_mantle', quantity: 1 },
+        { templateId: 'starlight_stone', quantity: 3 },
+        { templateId: 'safe_charm', quantity: 1 }
+      ],
+      summaryLines: [
+        '3 Quest Points & 12,400 Character XP',
+        'Epic Lv.92 Frostcrown Summit Mantle (Cape)',
+        '3× Starlight Stone & 1× Warding Charm',
+        '320 Runecrafting XP, 260 Herblore XP & 2,600 Gold'
+      ]
+    },
+    completionSummary:
+      'You broke the Frostpeak storm alongside Frostwarden Eirik, stabilizing the alpine Runic Altar and earning the Epic Frostcrown Summit Mantle!'
+  },
+
+  quest_first_job_trial: {
+    id: 'quest_first_job_trial',
+    order: 0.35,
+    name: 'First Job Trial: Proof of Mastery',
+    category: 'combat',
+    difficulty: 'intermediate',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 4',
+    nextQuestId: 'quest_msq_04_goblin_front',
+    questPoints: 2,
+    startNpcId: 'npc_job_instructor',
+    startNpcName: 'Valenhold Class Master',
+    startZoneId: 'valenhold',
+    startLocationHint: "Valenhold Haven — Knight's Fortress (SE), Arcane Tower (NE), or Archery Tower (SE)",
+    startHint:
+      "Enter your Class Master's hall in Valenhold: Sir Gareth's Fortress (SE), Archmage Selene's Arcane Tower (NE), or Huntmaster Cael's Archery Tower (SE).",
+    shortSummary:
+      'Prove your readiness to your Class Master in Valenhold to graduate from Beginner to 1st Job (Knight, Wizard, or Bowman) with bonus gear & XP.',
+    requirements: {
+      minLevel: 8
+    },
+    acceptDialogue: {
+      greeting:
+        'You have outgrown your Beginner training gear! Step into your 1st Job trial—prove your mettle in Whispering Meadows and Briarwood Thicket, and I will personally endorse your 1st Job promotion with tempered gear!',
+      acceptLabel: 'Begin 1st Job Trial: Proof of Mastery',
+      acceptedReply:
+        'First, clear 5 monsters in Whispering Meadows to sharpen your fundamentals, then brave Briarwood Thicket!'
+    },
+    stages: [
+      {
+        id: 'meadows_trial',
+        journalEntry:
+          'My Valenhold Class Master tasked me with defeating 5 monsters in Whispering Meadows to prove Beginner mastery.',
+        objectiveLabel: 'Defeat 5 monsters in Whispering Meadows',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'meadows',
+          count: 5,
+          targetName: 'Meadows Foes'
+        }
+      },
+      {
+        id: 'briarwood_trial',
+        journalEntry:
+          'I proved myself in the Meadows! Next, I must defeat 3 monsters in Briarwood Thicket east of Whispering Meadows.',
+        objectiveLabel: 'Defeat 3 monsters in Briarwood Thicket',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'briarwood_thicket',
+          count: 3,
+          targetName: 'Briarwood Foes'
+        }
+      },
+      {
+        id: 'return_instructor_1st',
+        journalEntry:
+          'Both combat trials are complete! I should return to my Class Master inside their Valenhold Fortress or Tower to claim my 1st Job commendation.',
+        objectiveLabel: 'Return to your Class Master in Valenhold Haven',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_job_instructor',
+          buttonLabel: '[1st Job Trial] Complete Proof of Mastery',
+          npcReply:
+            'Well fought, initiate! You have earned your place among the sworn 1st Job vanguard of Valenhold. Wield this tempered gear with honor!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 250,
+      xp: 650,
+      items: [
+        { templateId: 'starlight_stone', quantity: 2 },
+        { templateId: 'health_potion', quantity: 4 }
+      ],
+      summaryLines: [
+        '2 Quest Points & 650 Hero XP',
+        'Rare Lv.10 Class-Tailored 1st Job Weapon (or auto-promotion at Lv.10)',
+        '2× Starlight Stone, 4× Health Potions & 250 Gold'
+      ]
+    },
+    completionSummary:
+      'You passed the Valenhold 1st Job Trial, earning a Rare class weapon and official 1st Job endorsement!'
+  },
+
+  quest_second_job_trial: {
+    id: 'quest_second_job_trial',
+    order: 9,
+    name: 'Second Job Trial: Ascendant Rite',
+    category: 'combat',
+    difficulty: 'master',
+    questPoints: 3,
+    startNpcId: 'npc_job_instructor',
+    startNpcName: 'Valenhold Class Master',
+    startZoneId: 'valenhold',
+    startLocationHint: "Valenhold Haven — Knight's Fortress (SE), Arcane Tower (NE), or Archery Tower (SE)",
+    startHint:
+      "Return to your Class Master inside Sir Gareth's Fortress, Archmage Selene's Arcane Tower, or Huntmaster Cael's Archery Tower after Level 24.",
+    shortSummary:
+      'Conquer the Goblin Outpost and Sunken Catacombs to prove yourself worthy of Lv.30 2nd Job Specialization and earn the Epic Ascendant Mastery Signet.',
+    requirements: {
+      minLevel: 24,
+      completedQuests: ['quest_first_job_trial']
+    },
+    acceptDialogue: {
+      greeting:
+        'You stand on the threshold of Lv.30 2nd Job Specialization! Few heroes break the Frontier Warfront & Crypts. Triumph across both the Goblin Outpost and Sunken Catacombs, and claim the Ascendant Mastery Signet!',
+      acceptLabel: 'Begin 2nd Job Trial: Ascendant Rite',
+      acceptedReply:
+        'Journey south past Briarwood Thicket into Goblin Outpost (Lv.21–30) and defeat 5 raiders first, then descend into Sunken Catacombs (Lv.31–40)!'
+    },
+    stages: [
+      {
+        id: 'outpost_rite',
+        journalEntry:
+          'My Class Master challenged me to prove my strength in Goblin Outpost by defeating 5 frontier raiders.',
+        objectiveLabel: 'Defeat 5 monsters in Goblin Outpost',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'goblin_outpost',
+          count: 5,
+          targetName: 'Goblin Outpost Foes'
+        }
+      },
+      {
+        id: 'catacombs_rite',
+        journalEntry:
+          'The Outpost yielded! Now I must descend into Sunken Catacombs and defeat 5 undead guardians.',
+        objectiveLabel: 'Defeat 5 monsters in Sunken Catacombs',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'sunken_catacombs',
+          count: 5,
+          targetName: 'Sunken Catacombs Foes'
+        }
+      },
+      {
+        id: 'return_instructor_2nd',
+        journalEntry:
+          'Both Frontier trials are vanquished! I should return to my Class Master inside their Valenhold Fortress or Tower to receive the Ascendant Mastery Signet.',
+        objectiveLabel: 'Return to your Class Master in Valenhold Haven',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_job_instructor',
+          buttonLabel: '[2nd Job Trial] Claim the Ascendant Mastery Signet',
+          npcReply:
+            'Extraordinary! You have conquered the Goblin Outpost and Sunken Catacombs alike. Wear the Lv.30 Ascendant Mastery Signet and claim your 2nd Job Specialization at Level 30!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 3,
+      gold: 1100,
+      xp: 3200,
+      items: [
+        { templateId: 'ascendant_signet', quantity: 1 },
+        { templateId: 'starlight_stone', quantity: 3 },
+        { templateId: 'safe_charm', quantity: 1 }
+      ],
+      summaryLines: [
+        '3 Quest Points & 3,200 Hero XP',
+        'Epic Lv.30 Ascendant Mastery Signet (Ring)',
+        '3× Starlight Stone, 1× Warding Charm & 1,100 Gold'
+      ]
+    },
+    completionSummary:
+      'You conquered the Goblin Outpost and Sunken Catacombs in the Second Job Trial, earning the Epic Ascendant Mastery Signet!'
+  },
+  quest_goblin_raiders: {
+    id: 'quest_goblin_raiders',
+    order: 10,
+    name: 'Raiders of the Outpost',
+    category: 'combat',
+    difficulty: 'novice',
+    questPoints: 2,
+    startNpcId: 'npc_slayer',
+    startNpcName: 'Vex the Slayer Master',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Slayer Lodge (East Square)',
+    startHint: 'Speak to Vex the Slayer Master in Valenhold Haven at Level 21+.',
+    shortSummary:
+      'Push into Goblin Outpost beyond Briarwood Thicket and drive back the cutthroat warband threatening trade caravans.',
+    requirements: { minLevel: 21 },
+    acceptDialogue: {
+      greeting:
+        'Goblin Cutthroats are fortifying the Outpost south of Briarwood Thicket. March in and clear 6 raiders so Valenhold trade routes stay open!',
+      acceptLabel: 'Accept: Raiders of the Outpost',
+      acceptedReply: 'Sharp blades, hero! Clear 6 foes inside Goblin Outpost and report back to me.'
+    },
+    stages: [
+      {
+        id: 'clear_outpost',
+        journalEntry: 'Vex asked me to travel to Goblin Outpost and defeat 6 raiders.',
+        objectiveLabel: 'Defeat 6 monsters in Goblin Outpost',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'goblin_outpost',
+          count: 6,
+          targetName: 'Goblin Outpost Foes'
+        }
+      },
+      {
+        id: 'report_vex_outpost',
+        journalEntry: 'The Goblin Outpost raiders are scattered. I should report back to Vex in Valenhold.',
+        objectiveLabel: 'Return to Vex the Slayer Master in Valenhold',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_slayer',
+          buttonLabel: '[Quest] Report Goblin Outpost cleared',
+          npcReply: 'Clean work! Take this Cutthroat Bandana and gold bounty — you are ready for deeper crypts.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 520,
+      xp: 1450,
+      items: [
+        { templateId: 'cutthroat_bandana', quantity: 1 },
+        { templateId: 'health_potion', quantity: 4 }
+      ],
+      summaryLines: ['2 Quest Points & 1,450 Hero XP', 'Lv.22 Cutthroat Bandana (Set Piece)', '4× Crimson Potion & 520 Gold']
+    },
+    completionSummary: 'You broke the Goblin Outpost raid and claimed a Cutthroat Bandana!'
+  },
+  quest_catacomb_seals: {
+    id: 'quest_catacomb_seals',
+    order: 11,
+    name: 'Seals of the Sunken Catacombs',
+    category: 'combat',
+    difficulty: 'intermediate',
+    questPoints: 2,
+    startNpcId: 'npc_healer',
+    startNpcName: 'Sister Elara',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Sanctuary Fountain',
+    startHint: 'Speak to Sister Elara beside Valenhold Fountain at Level 31+.',
+    shortSummary:
+      'Descend into the Sunken Catacombs beyond Goblin Outpost to quiet restless skeletons and bone archers.',
+    requirements: { minLevel: 31 },
+    acceptDialogue: {
+      greeting:
+        'A cold tremor rises from the Sunken Catacombs beyond Goblin Outpost. Ancient wards keeping the dead at peace are fraying. Please put 8 undead foes to rest so I can reconsecrate the seals!',
+      acceptLabel: 'Accept: Seals of the Sunken Catacombs',
+      acceptedReply: 'Walk in the light. Banish 8 foes in Sunken Catacombs and return safely.'
+    },
+    stages: [
+      {
+        id: 'purge_catacombs',
+        journalEntry: 'Sister Elara asked me to defeat 8 undead foes inside Sunken Catacombs.',
+        objectiveLabel: 'Defeat 8 monsters in Sunken Catacombs',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'sunken_catacombs',
+          count: 8,
+          targetName: 'Sunken Catacombs Foes'
+        }
+      },
+      {
+        id: 'return_elara_catacombs',
+        journalEntry: 'The Catacombs grow quiet again. I should return to Sister Elara in Valenhold.',
+        objectiveLabel: 'Return to Sister Elara in Valenhold',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_healer',
+          buttonLabel: '[Quest] Report the Catacombs quieted',
+          npcReply: 'Bless you, traveler. Take these Cleanse Draughts and an Emerald Ring for the battles ahead!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 780,
+      xp: 2650,
+      items: [
+        { templateId: 'emerald_band', quantity: 1 },
+        { templateId: 'cleanse_draught', quantity: 3 }
+      ],
+      summaryLines: ['2 Quest Points & 2,650 Hero XP', 'Rare Emerald Signet Band', '3× Purity Cleanse Draught & 780 Gold']
+    },
+    completionSummary: 'You restored the wards of Sunken Catacombs and received the Emerald Signet Band!'
+  },
+  quest_canyon_mirage: {
+    id: 'quest_canyon_mirage',
+    order: 12,
+    name: 'Echoes of Mirage Canyon',
+    category: 'exploration',
+    difficulty: 'experienced',
+    questPoints: 2,
+    startNpcId: 'npc_zahra',
+    startNpcName: 'Nomad Sage Zahra',
+    startZoneId: 'sunscorched_dunes',
+    startLocationHint: 'Sunscorched Dunes — Desert Oasis Camp',
+    startHint: 'Visit Nomad Sage Zahra in Sunscorched Dunes at Level 70+.',
+    shortSummary:
+      'Venture deeper from Sunscorched Dunes into Mirage Canyon to quell Sand Djinns and mirage stalkers.',
+    requirements: { minLevel: 70 },
+    acceptDialogue: {
+      greeting:
+        'The shimmering cliffs of Mirage Canyon hide furious Sand Djinns whipping dust storms toward our oasis. Cross into Mirage Canyon and defeat 8 enemies there before the mirage swallows our trail markers!',
+      acceptLabel: 'Accept: Echoes of Mirage Canyon',
+      acceptedReply: 'Keep water and Cleanse Draughts close! Defeat 8 foes in Mirage Canyon and return to me.'
+    },
+    stages: [
+      {
+        id: 'clear_mirage_canyon',
+        journalEntry: 'Nomad Sage Zahra asked me to defeat 8 foes inside Mirage Canyon.',
+        objectiveLabel: 'Defeat 8 monsters in Mirage Canyon',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'mirage_canyon',
+          count: 8,
+          targetName: 'Mirage Canyon Foes'
+        }
+      },
+      {
+        id: 'return_zahra_canyon',
+        journalEntry: 'The dust storms in Mirage Canyon have calmed. I should return to Nomad Sage Zahra.',
+        objectiveLabel: 'Return to Nomad Sage Zahra in Sunscorched Dunes',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_zahra',
+          buttonLabel: '[Quest] Report Mirage Canyon pacified',
+          npcReply: 'May the desert stars guard you! Wear these Mirage Strider Boots with honor.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 2150,
+      xp: 9200,
+      items: [
+        { templateId: 'dune_strider_boots', quantity: 1 },
+        { templateId: 'starlight_stone', quantity: 3 }
+      ],
+      summaryLines: ['2 Quest Points & 9,200 Hero XP', 'Rare Lv.68 Mirage Strider Boots', '3× Starlight Stone & 2,150 Gold']
+    },
+    completionSummary: 'You pacified Mirage Canyon and earned the Mirage Strider Boots!'
+  },
+  quest_glacier_watch: {
+    id: 'quest_glacier_watch',
+    order: 13,
+    name: 'Watch on Glacier Ridge',
+    category: 'exploration',
+    difficulty: 'experienced',
+    questPoints: 2,
+    startNpcId: 'npc_pq',
+    startNpcName: 'Lyra the Gatekeeper',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — North Gatehouse',
+    startHint: 'Speak to Lyra the Gatekeeper in Valenhold Haven at Level 90+.',
+    shortSummary:
+      'Scout the frozen pass of Glacier Ridge before the Obsidian Caldera gate and thin out the Rime Knights.',
+    requirements: { minLevel: 90 },
+    acceptDialogue: {
+      greeting:
+        'Our scouts report Rime Knights and Glacier Wyrms blocking the high pass on Glacier Ridge leading to Obsidian Caldera. Climb past Frostpeak Summit onto Glacier Ridge and defeat 8 alpine veterans!',
+      acceptLabel: 'Accept: Watch on Glacier Ridge',
+      acceptedReply: 'Bundle up! Defeat 8 monsters on Glacier Ridge and return to me in Valenhold.'
+    },
+    stages: [
+      {
+        id: 'clear_glacier_ridge',
+        journalEntry: 'Lyra asked me to defeat 8 monsters along Glacier Ridge.',
+        objectiveLabel: 'Defeat 8 monsters in Glacier Ridge',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'glacier_ridge',
+          count: 8,
+          targetName: 'Glacier Ridge Foes'
+        }
+      },
+      {
+        id: 'return_lyra_glacier',
+        journalEntry: 'The Glacier Ridge pass is open! I should return to Lyra the Gatekeeper in Valenhold.',
+        objectiveLabel: 'Return to Lyra the Gatekeeper in Valenhold',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_pq',
+          buttonLabel: '[Quest] Report Glacier Ridge secured',
+          npcReply: 'Outstanding! Take these Frostguard War-Gauntlets — the road to Obsidian Caldera is now open to you.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 3200,
+      xp: 15500,
+      items: [
+        { templateId: 'frostguard_gauntlets', quantity: 1 },
+        { templateId: 'starlight_stone', quantity: 4 }
+      ],
+      summaryLines: ['2 Quest Points & 15,500 Hero XP', 'Epic Lv.88 Frostguard War-Gauntlets', '4× Starlight Stone & 3,200 Gold']
+    },
+    completionSummary: 'You broke through Glacier Ridge and earned the Epic Frostguard War-Gauntlets!'
+  },
+  quest_caldera_reckoning: {
+    id: 'quest_caldera_reckoning',
+    order: 14,
+    name: 'Reckoning of the Obsidian Caldera',
+    category: 'story',
+    difficulty: 'master',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 9',
+    nextQuestId: 'quest_ignis_reckoning',
+    questPoints: 3,
+    startNpcId: 'npc_slayer',
+    startNpcName: 'Vex the Slayer Master',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Slayer Lodge (East Square)',
+    startHint: 'Speak to Vex the Slayer Master in Valenhold Haven at Level 120+.',
+    shortSummary:
+      "Lead a 2nd-Job assault across Obsidian Caldera and into Caldera Core to shatter Ignis's volcanic vanguard.",
+    requirements: { minLevel: 120 },
+    acceptDialogue: {
+      greeting:
+        "You stand among Valenhold's finest. Beyond Glacier Ridge lies Obsidian Caldera — and deeper still, the searing Caldera Core. Slay 8 volcanic foes in Obsidian Caldera, then defeat 6 defenders in Caldera Core!",
+      acceptLabel: 'Accept: Reckoning of the Obsidian Caldera',
+      acceptedReply: 'Bring Supreme Potions and Cleanse Draughts! Break the Caldera vanguard and claim a Sovereign relic.'
+    },
+    stages: [
+      {
+        id: 'caldera_outer',
+        journalEntry: 'Vex challenged me to defeat 8 volcanic foes in Obsidian Caldera.',
+        objectiveLabel: 'Defeat 8 monsters in Obsidian Caldera',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'obsidian_caldera',
+          count: 8,
+          targetName: 'Obsidian Caldera Foes'
+        }
+      },
+      {
+        id: 'caldera_inner',
+        journalEntry: 'Now I must enter Caldera Core to the east and defeat 6 volcanic guardians.',
+        objectiveLabel: 'Defeat 6 monsters in Caldera Core',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'caldera_core',
+          count: 6,
+          targetName: 'Caldera Core Foes'
+        }
+      },
+      {
+        id: 'return_vex_caldera',
+        journalEntry: 'The Caldera vanguard is broken! I should return to Vex the Slayer Master in Valenhold.',
+        objectiveLabel: 'Return to Vex the Slayer Master in Valenhold',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_slayer',
+          buttonLabel: '[Quest] Claim the Ashfire Sovereign Mantle',
+          npcReply: 'Legendary! Few return from Caldera Core unscathed. Wear this Ashfire Sovereign Mantle — you have earned it!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 3,
+      gold: 5400,
+      xp: 28000,
+      items: [
+        { templateId: 'caldera_ash_mantle', quantity: 1 },
+        { templateId: 'subclass_respec_scroll', quantity: 1 },
+        { templateId: 'safe_charm', quantity: 2 }
+      ],
+      summaryLines: [
+        '3 Quest Points & 28,000 Hero XP',
+        'Epic Lv.124 Ashfire Sovereign Mantle (Caldera Sovereign Set)',
+        '1× Tome of Reawakening (2nd Job Respec), 2× Warding Charm & 5,400 Gold'
+      ]
+    },
+    completionSummary:
+      'You conquered Obsidian Caldera and Caldera Core, claiming the Epic Ashfire Sovereign Mantle and a Tome of Reawakening!'
+  },
+  quest_briar_hunt: {
+    id: 'quest_briar_hunt',
+    order: 15,
+    name: 'Fangs of Briarwood',
+    category: 'combat',
+    difficulty: 'novice',
+    questPoints: 1,
+    startNpcId: 'npc_woodsman',
+    startNpcName: 'Forester Rowan',
+    startZoneId: 'whisperwood',
+    startLocationHint: 'Whisperwood Grove (Central Camp)',
+    startHint: 'Speak to Forester Rowan in Whisperwood Grove at Level 9+.',
+    shortSummary: 'Collect 4 Briarwolf Fangs from Briarwood Thicket beasts so Rowan can ward the timber trail.',
+    requirements: { minLevel: 9 },
+    acceptDialogue: {
+      greeting:
+        'Packs of Timber Wolves and Briar Brutes have crept out of Briarwood Thicket east of Whispering Meadows. Bring me 4 Briarwolf Fangs in your Quest Bag and I will sew you a Briarstalker Tunic!',
+      acceptLabel: 'Accept: Fangs of Briarwood',
+      acceptedReply: 'Hunt wolves or brutes in Briarwood Thicket — their fangs go straight into your Quest Bag!'
+    },
+    stages: [
+      {
+        id: 'deliver_briar_fangs',
+        journalEntry: 'Forester Rowan asked me to collect 4 Briarwolf Fangs from monsters in Briarwood Thicket.',
+        objectiveLabel: 'Collect & deliver 4 Briarwolf Fangs to Forester Rowan',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_woodsman',
+          itemTemplateId: 'quest_briar_fang',
+          count: 4,
+          consume: true,
+          buttonLabel: '[Fangs of Briarwood] Deliver 4 Briarwolf Fangs',
+          missingHint: 'Defeat Timber Wolves, Briar Spiders, or Briar Brutes in Briarwood Thicket for 4 Briarwolf Fangs.',
+          npcReply: 'Fine trophies! Here is a freshly stitched Briarstalker Tunic to keep those thorns off your ribs.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 260,
+      xp: 560,
+      items: [
+        { templateId: 'briarstalker_jerkin', quantity: 1 },
+        { templateId: 'starlight_stone', quantity: 1 }
+      ],
+      summaryLines: ['1 Quest Point & 560 Hero XP', 'Lv.10 Briarstalker Jerkin (Set Piece)', '1× Starlight Stone & 260 Gold']
+    },
+    completionSummary: 'You thinned the Briarwood pack for Forester Rowan and earned the Briarstalker Jerkin!'
+  },
+  quest_ashen_vanguard: {
+    id: 'quest_ashen_vanguard',
+    order: 16,
+    name: 'Sigils of the Ashen Citadel',
+    category: 'combat',
+    difficulty: 'intermediate',
+    questPoints: 2,
+    startNpcId: 'npc_slayer',
+    startNpcName: 'Vex the Slayer Master',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Slayer Lodge (East Square)',
+    startHint: 'Speak to Vex the Slayer Master in Valenhold Haven at Level 45+.',
+    shortSummary: 'Infiltrate Ashen Citadel south of Ashen Ruins and reclaim 4 Ashen Citadel Sigils from Dreadblades and Golems.',
+    requirements: { minLevel: 45 },
+    acceptDialogue: {
+      greeting:
+        'The cursed garrison inside Ashen Citadel is rallying beneath Crypt Dreadblades and Ashen Golems. Reclaim 4 Ashen Citadel Sigils from the keep and bring them to me!',
+      acceptLabel: 'Accept: Sigils of the Ashen Citadel',
+      acceptedReply: 'Cross south through Ashen Ruins into Ashen Citadel and pry 4 Ashen Citadel Sigils from its guardians.'
+    },
+    stages: [
+      {
+        id: 'deliver_citadel_sigils',
+        journalEntry: 'Vex asked me to recover 4 Ashen Citadel Sigils from enemies inside Ashen Citadel.',
+        objectiveLabel: 'Collect & deliver 4 Ashen Citadel Sigils to Vex',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_slayer',
+          itemTemplateId: 'quest_citadel_sigil',
+          count: 4,
+          consume: true,
+          buttonLabel: '[Sigils of Ashen Citadel] Deliver 4 Citadel Sigils',
+          missingHint: 'Defeat Crypt Dreadblades or Ashen Golems in Ashen Citadel to collect 4 Ashen Citadel Sigils.',
+          npcReply: 'Well struck! Take this Vanguard Crested Helm and a Citadel Signet for the road into the desert.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 1350,
+      xp: 4800,
+      items: [
+        { templateId: 'vanguard_helm', quantity: 1 },
+        { templateId: 'citadel_signet', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 4,800 Hero XP', 'Lv.24 Vanguard Helm & Lv.52 Citadel Signet Ring', '1,350 Gold']
+    },
+    completionSummary: 'You shattered the Ashen Citadel rally and claimed the Vanguard Helm and Citadel Signet!'
+  },
+  quest_mirage_relics: {
+    id: 'quest_mirage_relics',
+    order: 17,
+    name: 'Prisms of the Mirage',
+    category: 'exploration',
+    difficulty: 'experienced',
+    questPoints: 2,
+    startNpcId: 'npc_zahra',
+    startNpcName: 'Nomad Sage Zahra',
+    startZoneId: 'sunscorched_dunes',
+    startLocationHint: 'Sunscorched Dunes — Mirage Oasis',
+    startHint: 'Speak to Nomad Sage Zahra in Sunscorched Dunes at Level 72+.',
+    shortSummary: 'Gather 4 Mirage Sun-Prisms from Mirage Canyon stalkers and djinns to focus the oasis beacons.',
+    requirements: { minLevel: 72 },
+    acceptDialogue: {
+      greeting:
+        'Mirage Stalkers hoard crystalline Sun-Prisms along the red cliffs of Mirage Canyon. Bring me 4 Mirage Sun-Prisms so our caravans can read true horizons again!',
+      acceptLabel: 'Accept: Prisms of the Mirage',
+      acceptedReply: 'Hunt Mirage Stalkers and Sand Djinns in Mirage Canyon for 4 Mirage Sun-Prisms.'
+    },
+    stages: [
+      {
+        id: 'deliver_mirage_prisms',
+        journalEntry: 'Nomad Sage Zahra asked me to recover 4 Mirage Sun-Prisms from Mirage Canyon.',
+        objectiveLabel: 'Collect & deliver 4 Mirage Sun-Prisms to Zahra',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_zahra',
+          itemTemplateId: 'quest_mirage_prism',
+          count: 4,
+          consume: true,
+          buttonLabel: '[Prisms of the Mirage] Deliver 4 Mirage Sun-Prisms',
+          missingHint: 'Defeat foes in Mirage Canyon to collect 4 Mirage Sun-Prisms.',
+          npcReply: 'Pure desert starlight! Wear this Sunfire Signet Band with the gratitude of every oasis nomad.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 2350,
+      xp: 10200,
+      items: [
+        { templateId: 'sunfire_band', quantity: 1 },
+        { templateId: 'starlight_stone', quantity: 3 }
+      ],
+      summaryLines: ['2 Quest Points & 10,200 Hero XP', 'Rare Lv.70 Sunfire Signet Band', '3× Starlight Stone & 2,350 Gold']
+    },
+    completionSummary: 'You restored the Mirage Canyon prisms for Zahra and earned the Sunfire Signet Band!'
+  },
+  quest_glacier_shards: {
+    id: 'quest_glacier_shards',
+    order: 18,
+    name: 'Shards of the Glacier',
+    category: 'combat',
+    difficulty: 'experienced',
+    questPoints: 2,
+    startNpcId: 'npc_eirik',
+    startNpcName: 'Frostwarden Eirik',
+    startZoneId: 'frostpeak_summit',
+    startLocationHint: 'Frostpeak Summit — Alpine Watch',
+    startHint: 'Speak to Frostwarden Eirik on Frostpeak Summit at Level 92+.',
+    shortSummary: 'Harvest 4 Permafrost Core Shards from Rime Knights and Glacier Wyrms along Glacier Ridge.',
+    requirements: { minLevel: 92 },
+    acceptDialogue: {
+      greeting:
+        'Our summit wards are cracking under the volcanic heat spilling out of Obsidian Caldera. Bring me 4 Permafrost Core Shards from Glacier Ridge so I can reinforce our Frostguard armor!',
+      acceptLabel: 'Accept: Shards of the Glacier',
+      acceptedReply: 'Head east onto Glacier Ridge and gather 4 Permafrost Core Shards from its defenders.'
+    },
+    stages: [
+      {
+        id: 'deliver_glacier_shards',
+        journalEntry: 'Frostwarden Eirik asked me to gather 4 Permafrost Core Shards on Glacier Ridge.',
+        objectiveLabel: 'Collect & deliver 4 Permafrost Core Shards to Eirik',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_eirik',
+          itemTemplateId: 'quest_glacier_shard',
+          count: 4,
+          consume: true,
+          buttonLabel: '[Shards of the Glacier] Deliver 4 Permafrost Shards',
+          missingHint: 'Defeat Rime Knights or Glacier Wyrms on Glacier Ridge for 4 Permafrost Core Shards.',
+          npcReply: 'Flawless rime-crystal! This Frostguard Cuirass will hold back even the fires of the Caldera.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 3550,
+      xp: 16800,
+      items: [
+        { templateId: 'frostguard_cuirass', quantity: 1 },
+        { templateId: 'starlight_stone', quantity: 4 }
+      ],
+      summaryLines: ['2 Quest Points & 16,800 Hero XP', 'Epic Lv.84 Frostguard Cuirass (Set Piece)', '4× Starlight Stone & 3,550 Gold']
+    },
+    completionSummary: 'You reinforced Frostpeak Summit with Permafrost Shards and received the Frostguard Cuirass!'
+  },
+  quest_caldera_heart: {
+    id: 'quest_caldera_heart',
+    order: 19,
+    name: 'Heart of the Caldera',
+    category: 'combat',
+    difficulty: 'master',
+    questPoints: 3,
+    startNpcId: 'npc_blacksmith',
+    startNpcName: 'Orin the Forgemaster',
+    startZoneId: 'valenhold_forge',
+    startLocationHint: "Valenhold Haven — Orin's Smithy",
+    startHint: "Speak to Orin the Forgemaster inside Orin's Smithy at Level 130+.",
+    shortSummary: 'Recover 5 Caldera Ember Cores from Caldera Core sentinels and behemoths to temper masterwork obsidian.',
+    requirements: { minLevel: 130 },
+    acceptDialogue: {
+      greeting:
+        'True obsidian cannot be quenched in common coal! Venture into the deepest Caldera Core and bring me 5 living Caldera Ember Cores — I will share my finest Obsidian Bars and a Masterwork 10% Legend Scroll!',
+      acceptLabel: 'Accept: Heart of the Caldera',
+      acceptedReply: 'Slay Ash Sentinels and Infernal Behemoths inside Caldera Core to harvest 5 Caldera Ember Cores.'
+    },
+    stages: [
+      {
+        id: 'deliver_ember_cores',
+        journalEntry: 'Orin asked me to harvest 5 Caldera Ember Cores from enemies inside Caldera Core.',
+        objectiveLabel: 'Collect & deliver 5 Caldera Ember Cores to Orin',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_blacksmith',
+          itemTemplateId: 'quest_caldera_ember_core',
+          count: 5,
+          consume: true,
+          buttonLabel: '[Heart of the Caldera] Deliver 5 Caldera Ember Cores',
+          missingHint: 'Defeat monsters inside Caldera Core to collect 5 Caldera Ember Cores.',
+          npcReply: 'By the stars — feel that heat! Take these Obsidian Bars and my rarest 10% Masterwork Legend Scroll!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 3,
+      gold: 6400,
+      xp: 32500,
+      skillXp: { smithing: 650 },
+      items: [
+        { templateId: 'obsidian_bar', quantity: 4 },
+        { templateId: 'scroll_10_legend', quantity: 1 }
+      ],
+      summaryLines: ['3 Quest Points & 32,500 Hero XP', '4× Obsidian Bar & 1× 10% Masterwork Legend Scroll', '650 Smithing XP & 6,400 Gold']
+    },
+    completionSummary: 'You fueled Orin’s Master Forge with Caldera Ember Cores and earned Obsidian Bars & a Legend Scroll!'
+  },
+  quest_ignis_reckoning: {
+    id: 'quest_ignis_reckoning',
+    order: 20,
+    name: 'Crown of the Caldera',
+    category: 'story',
+    difficulty: 'master',
+    storyLine: 'main',
+    chapterLabel: 'Ch. 10',
+    questPoints: 3,
+    startNpcId: 'npc_pq',
+    startNpcName: 'Lyra the Gatekeeper',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — North Gatehouse',
+    startHint: 'Speak to Lyra the Gatekeeper in Valenhold Haven at Level 134+ after completing "Reckoning of the Obsidian Caldera".',
+    shortSummary: 'Era 7 Finale: topple 3 Infernal Behemoths in Caldera Core and seal the volcanic rift with a Runic attunement.',
+    requirements: {
+      minLevel: 134,
+      completedQuests: ['quest_caldera_reckoning']
+    },
+    acceptDialogue: {
+      greeting:
+        'The volcanic ley-lines beneath Caldera Core surge toward eruption. Only a seasoned 2nd-Job champion can topple 3 Infernal Behemoths and attune a fresh rune to seal the Sovereign Rift!',
+      acceptLabel: 'Accept Story Finale: Crown of the Caldera',
+      acceptedReply: 'Defeat 3 Infernal Behemoths in Caldera Core, attune a rune at any Runic Altar, then return to me!'
+    },
+    stages: [
+      {
+        id: 'slay_behemoths',
+        journalEntry: 'Lyra tasked me with defeating 3 Infernal Behemoths in Caldera Core.',
+        objectiveLabel: 'Defeat 3 Infernal Behemoths in Caldera Core',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'caldera_infernal_behemoth',
+          zoneId: 'caldera_core',
+          count: 3,
+          targetName: 'Infernal Behemoths'
+        }
+      },
+      {
+        id: 'seal_caldera_rune',
+        journalEntry: 'The Behemoths have fallen! Now I must attune any Rune at a Runic Altar to bind the rift.',
+        objectiveLabel: 'Craft 1 Rune at any Runic Altar',
+        objective: {
+          kind: 'craft_rune',
+          count: 1,
+          targetName: 'Rift-Sealing Rune'
+        }
+      },
+      {
+        id: 'return_lyra_caldera',
+        journalEntry: 'The Caldera ley-lines have steadied! I should return to Lyra the Gatekeeper in Valenhold.',
+        objectiveLabel: 'Return to Lyra the Gatekeeper in Valenhold',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_pq',
+          buttonLabel: '[Crown of the Caldera] Report the Volcanic Rift Sealed',
+          npcReply: 'All of Valenhold owes you a debt! Accept this Caldera Heart Amulet — true Sovereign of the Realm.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 3,
+      gold: 8400,
+      xp: 42000,
+      items: [
+        { templateId: 'caldera_heart_amulet', quantity: 1 },
+        { templateId: 'safe_charm', quantity: 2 }
+      ],
+      summaryLines: ['3 Quest Points & 42,000 Hero XP', 'Epic Lv.128 Caldera Heart Amulet', '2× Warding Charm & 8,400 Gold']
+    },
+    completionSummary: 'You conquered the Infernal Behemoths of Caldera Core and claimed the Caldera Heart Amulet!'
+  },
+
+  // ==================== TOWN & FRONTIER QUEST BOARD HUNT BOUNTIES (Era 1–2) ====================
+  quest_side_meadow_slime_cull: {
+    id: 'quest_side_meadow_slime_cull',
+    order: 21,
+    name: 'Hunt: Slime Tide Cleanup',
+    category: 'combat',
+    difficulty: 'novice',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 1,
+    startNpcId: 'board_valenhold',
+    startNpcName: 'Valenhold Quest Board',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Fountain Plaza Quest Board',
+    startHint: 'Check the Valenhold Quest Board by the Fountain Plaza to accept this 25-kill Whispering Meadows hunting bounty.',
+    shortSummary:
+      'Long-form hunting bounty: thin out 25 Emerald Slimes in Whispering Meadows while grinding for early drops and XP.',
+    requirements: {},
+    acceptDialogue: {
+      greeting:
+        'POSTED BY THE VALENHOLD GUARD: Emerald Slimes keep spilling right up to the east road. Put down 25 Emerald Slimes in Whispering Meadows and claim your payout in gold, potions, and Starlight Stones right at the Quest Board!',
+      acceptLabel: 'Accept Hunt: Slime Tide Cleanup (25 Slimes)',
+      acceptedReply:
+        'Bounty claimed! Knock out 25 Emerald Slimes in Whispering Meadows while you farm drops, then return to the Valenhold Quest Board to collect.'
+    },
+    stages: [
+      {
+        id: 'cull_20_slimes',
+        journalEntry:
+          'I pulled a standing Hunt Bounty from the Valenhold Quest Board: defeat 25 Emerald Slimes in Whispering Meadows.',
+        objectiveLabel: 'Defeat 25 Emerald Slimes in Whispering Meadows',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'emerald_slime',
+          zoneId: 'meadows',
+          count: 25,
+          targetName: 'Emerald Slimes'
+        }
+      },
+      {
+        id: 'report_bram_slime_cull',
+        journalEntry: 'I cleared 25 Emerald Slimes! I should return to the Valenhold Quest Board to claim my hunting bounty.',
+        objectiveLabel: 'Claim reward at Valenhold Quest Board',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_valenhold',
+          buttonLabel: '[Hunt Bounty] Claim Slime Tide Cleanup Payout',
+          npcReply: 'Twenty-five slimes down — the east road looks spotless! Your bounty gold, Starlight Stones, and potions are paid in full.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 280,
+      xp: 560,
+      items: [
+        { templateId: 'starlight_stone', quantity: 2 },
+        { templateId: 'health_potion', quantity: 6 }
+      ],
+      summaryLines: ['1 Quest Point & 560 Hero XP', '2× Starlight Stone & 6× Crimson Potion', '280 Gold Bounty']
+    },
+    completionSummary: 'You cleared 25 Emerald Slimes from Whispering Meadows and collected the Valenhold Quest Board bounty!'
+  },
+
+  quest_side_boar_tusk_bounty: {
+    id: 'quest_side_boar_tusk_bounty',
+    order: 22,
+    name: 'Hunt: Wild Boar Stampede',
+    category: 'combat',
+    difficulty: 'novice',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 1,
+    startNpcId: 'board_meadows',
+    startNpcName: 'Meadows Hunter Post Board',
+    startZoneId: 'meadows',
+    startLocationHint: 'Whispering Meadows — Crossroads Hunter Post',
+    startHint: 'Check the Meadows Hunter Post Board in Whispering Meadows at Level 4+ for this 30-kill Wild Boar grinding hunt.',
+    shortSummary:
+      'Long-form hunting bounty: defeat 30 Wild Boars in Whispering Meadows and turn in 10 Cracked Boar Tusks at the board for a 100% Weapon Scroll!',
+    requirements: { minLevel: 4 },
+    acceptDialogue: {
+      greeting:
+        'POSTED BY THE MERCHANTS GUILD: Wild Boars in the deeper end of Whispering Meadows have been smashing our supply wagons! Clear 30 Wild Boars and drop off 10 Cracked Boar Tusks at the Meadows Hunter Post for a guaranteed 100% Weapon Scroll and Starlight Stones.',
+      acceptLabel: 'Accept Hunt: Wild Boar Stampede (30 Boars)',
+      acceptedReply: 'Hunt 30 Wild Boars in Whispering Meadows and collect 10 Cracked Boar Tusks in your Quest Bag!'
+    },
+    stages: [
+      {
+        id: 'cull_25_boars',
+        journalEntry:
+          'I took a Merchants Guild Hunt Bounty from the Meadows Hunter Post Board: defeat 30 Wild Boars in Whispering Meadows and gather 10 Cracked Boar Tusks.',
+        objectiveLabel: 'Defeat 30 Wild Boars in Whispering Meadows',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'wild_boar',
+          zoneId: 'meadows',
+          count: 30,
+          targetName: 'Wild Boars'
+        }
+      },
+      {
+        id: 'deliver_boar_tusks',
+        journalEntry:
+          'I broke the Wild Boar stampede! Now I should turn in 10 Cracked Boar Tusks at the Meadows Hunter Post Board.',
+        objectiveLabel: 'Turn in 10 Cracked Boar Tusks at Meadows Hunter Post Board',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'board_meadows',
+          itemTemplateId: 'quest_boar_tusk',
+          count: 10,
+          consume: true,
+          buttonLabel: '[Hunt Bounty] Turn in 10 Cracked Boar Tusks',
+          missingHint: 'Keep hunting Wild Boars in Whispering Meadows until you have 10 Cracked Boar Tusks in your Quest tab!',
+          npcReply: 'Now that’s a hunter’s haul! Take your 100% Weapon Scroll, Starlight Stones, and gold — every coin earned.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 420,
+      xp: 860,
+      items: [
+        { templateId: 'starlight_stone', quantity: 3 },
+        { templateId: 'scroll_100_atk', quantity: 1 }
+      ],
+      summaryLines: ['1 Quest Point & 860 Hero XP', '1× 100% Weapon Scroll (Guaranteed Upgrade!)', '3× Starlight Stone & 420 Gold']
+    },
+    completionSummary: 'You culled 30 Wild Boars and turned in 10 Cracked Boar Tusks at the Meadows Hunter Post Board for a 100% Weapon Scroll!'
+  },
+
+  quest_side_briarwood_purge: {
+    id: 'quest_side_briarwood_purge',
+    order: 23,
+    name: 'Hunt: Briarwood Pack Purge',
+    category: 'combat',
+    difficulty: 'novice',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 2,
+    startNpcId: 'board_briarwood',
+    startNpcName: 'Briarwood Frontier Board',
+    startZoneId: 'briarwood_thicket',
+    startLocationHint: 'Briarwood Thicket — Trailhead Watch Board',
+    startHint: 'Check the Briarwood Frontier Board inside Briarwood Thicket at Level 10+ for this 40-kill grinding bounty.',
+    shortSummary:
+      'Long-form hunting bounty: drive back 40 Timber Wolves, Briar Spiders, and Brutes in Briarwood Thicket to keep the Heartland frontier safe.',
+    requirements: { minLevel: 10 },
+    acceptDialogue: {
+      greeting:
+        'POSTED BY THE HEARTLAND RANGERS: Packs of wolves and spiders inside Briarwood Thicket keep creeping toward the logging roads! Thin out 40 beasts in Briarwood Thicket and collect Starlight Stones and a Warding Charm at the Briarwood Frontier Board.',
+      acceptLabel: 'Accept Hunt: Briarwood Pack Purge (40 Kills)',
+      acceptedReply: 'Clear 40 monsters inside Briarwood Thicket and return to the Briarwood Frontier Board for your bounty!'
+    },
+    stages: [
+      {
+        id: 'cull_30_briarwood',
+        journalEntry: 'I pulled a frontier Hunt Bounty from the Briarwood Frontier Board: defeat 40 monsters inside Briarwood Thicket.',
+        objectiveLabel: 'Defeat 40 monsters in Briarwood Thicket',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'briarwood_thicket',
+          count: 40,
+          targetName: 'Briarwood Monsters'
+        }
+      },
+      {
+        id: 'report_rowan_briar_purge',
+        journalEntry: 'I defeated 40 monsters in Briarwood Thicket! I should return to the Briarwood Frontier Board to claim my reward.',
+        objectiveLabel: 'Claim reward at Briarwood Frontier Board',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_briarwood',
+          buttonLabel: '[Hunt Bounty] Claim Briarwood Pack Purge Reward',
+          npcReply: 'Forty beasts down! The Heartland trails can breathe easy again — your Warding Charm, Starlight Stones, and gold are stamped paid!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 740,
+      xp: 1850,
+      items: [
+        { templateId: 'starlight_stone', quantity: 4 },
+        { templateId: 'safe_charm', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 1,850 Hero XP', '4× Starlight Stone & 1× Warding Charm', '740 Gold Bounty']
+    },
+    completionSummary: 'You purged 40 Briarwood Thicket monsters from the Briarwood Frontier Board, earning Starlight Stones & a Warding Charm!'
+  },
+
+  quest_side_goblin_warfront_cull: {
+    id: 'quest_side_goblin_warfront_cull',
+    order: 24,
+    name: 'Hunt: 50 Goblin Raiders',
+    category: 'combat',
+    difficulty: 'intermediate',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 2,
+    startNpcId: 'board_valenhold',
+    startNpcName: 'Valenhold Quest Board',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Fountain Plaza Quest Board',
+    startHint: 'Check the Valenhold Quest Board at Level 22+ for this 50-kill Goblin Outpost warfront contract.',
+    shortSummary:
+      'Long-form hunting bounty: wage a full campaign against 50 raiders inside Goblin Outpost for massive XP, Starlight Stones, and a 60% Weapon Scroll.',
+    requirements: { minLevel: 22 },
+    acceptDialogue: {
+      greeting:
+        'POSTED BY THE SLAYER LODGE: A quick raid won’t break a goblin clan — take this standing warfront warrant from the board! Put down 50 monsters in Goblin Outpost while farming gear drops for serious gold, XP, and forge stones.',
+      acceptLabel: 'Accept Hunt: 50 Goblin Raiders',
+      acceptedReply: 'Warrant signed! Stack 50 kills in Goblin Outpost, then claim your warfront payout at the Valenhold Quest Board.'
+    },
+    stages: [
+      {
+        id: 'cull_35_goblins',
+        journalEntry: 'I pulled a warfront Hunt Warrant from the Valenhold Quest Board: defeat 50 monsters in Goblin Outpost.',
+        objectiveLabel: 'Defeat 50 monsters in Goblin Outpost',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'goblin_outpost',
+          count: 50,
+          targetName: 'Goblin Outpost Raiders'
+        }
+      },
+      {
+        id: 'report_vex_goblin_cull',
+        journalEntry: 'I defeated 50 raiders in Goblin Outpost! I should return to the Valenhold Quest Board to claim my warfront payout.',
+        objectiveLabel: 'Claim reward at Valenhold Quest Board',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_valenhold',
+          buttonLabel: '[Hunt Bounty] Claim 50 Goblin Raiders Payout',
+          npcReply: 'Fifty goblins laid flat! Your Slayer Lodge warfront bounty — stones, weapon scroll, and gold — is ready!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 1320,
+      xp: 4100,
+      items: [
+        { templateId: 'starlight_stone', quantity: 5 },
+        { templateId: 'scroll_60_atk', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 4,100 Hero XP', '5× Starlight Stone & 1× 60% Weapon Scroll', '1,320 Gold Bounty']
+    },
+    completionSummary: 'You crushed 50 Goblin Outpost raiders from the Valenhold Quest Board, banking huge XP, Starlight Stones, and a 60% Weapon Scroll!'
+  },
+
+  quest_side_catacomb_crusade: {
+    id: 'quest_side_catacomb_crusade',
+    order: 25,
+    name: 'Hunt: Undead Crusade',
+    category: 'combat',
+    difficulty: 'intermediate',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 2,
+    startNpcId: 'board_valenhold',
+    startNpcName: 'Valenhold Quest Board',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Fountain Plaza Quest Board',
+    startHint: 'Check the Valenhold Quest Board at Level 32+ for this 60-kill Sunken Catacombs grinding crusade.',
+    shortSummary:
+      'Long-form hunting bounty: banish 60 restless undead inside Sunken Catacombs (Lv.31–40) to power up your 2nd Job specialization with huge XP & forge supplies!',
+    requirements: { minLevel: 32 },
+    acceptDialogue: {
+      greeting:
+        'POSTED BY THE SANCTUARY ORDER: Restless skeletons and bone archers overflow the Sunken Catacombs. Banish 60 undead in the Catacombs while hunting for Rare drops and claim the Sanctuary bounty right at the Valenhold Quest Board!',
+      acceptLabel: 'Accept Hunt: Undead Crusade (60 Undead)',
+      acceptedReply: 'Crusade warrant claimed! Put 60 undead to rest in Sunken Catacombs and return to the Valenhold Quest Board.'
+    },
+    stages: [
+      {
+        id: 'cull_40_catacombs',
+        journalEntry: 'I pulled a Sanctuary Crusade warrant from the Valenhold Quest Board: banish 60 undead inside Sunken Catacombs.',
+        objectiveLabel: 'Defeat 60 undead in Sunken Catacombs',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'sunken_catacombs',
+          count: 60,
+          targetName: 'Sunken Catacombs Undead'
+        }
+      },
+      {
+        id: 'report_elara_crusade',
+        journalEntry: 'I banished 60 undead in Sunken Catacombs! I should return to the Valenhold Quest Board to claim my Sanctuary payout.',
+        objectiveLabel: 'Claim reward at Valenhold Quest Board',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_valenhold',
+          buttonLabel: '[Hunt Bounty] Claim Undead Crusade Blessing',
+          npcReply: 'Sixty restless spirits laid to peace! Take your Sanctuary Starlight Stones, Warding Charm, and Armor Scroll!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 1950,
+      xp: 6800,
+      items: [
+        { templateId: 'starlight_stone', quantity: 6 },
+        { templateId: 'safe_charm', quantity: 1 },
+        { templateId: 'scroll_60_armor', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 6,800 Hero XP', '6× Starlight Stone, 1× Warding Charm & 1× 60% Armor Scroll', '1,950 Gold Bounty']
+    },
+    completionSummary: 'You completed the 60-kill Undead Crusade from the Valenhold Quest Board, powering your Frontier campaign!'
+  },
+
+  quest_lair_mill_cellar: {
+    id: 'quest_lair_mill_cellar',
+    order: 26,
+    name: 'Cellar Sweep',
+    category: 'combat',
+    difficulty: 'novice',
+    storyLine: 'side',
+    questPoints: 1,
+    startNpcId: 'npc_miller_tobias',
+    startNpcName: 'Miller Tobias',
+    startZoneId: 'meadows',
+    startLocationHint: 'Whispering Meadows — Old Mill Crossroads',
+    startHint: 'Speak to Miller Tobias outside the Old Mill ruins in Whispering Meadows (Lv. 2+).',
+    shortSummary:
+      'Step down into the Old Mill Cellar right behind Tobias and clear out 6 Cellar Gnawers tearing through his grain sacks.',
+    requirements: { minLevel: 2 },
+    acceptDialogue: {
+      greeting:
+        'Thank the stars—someone with a sturdy weapon! Cellar Gnawers burrowed straight under my old stone mill. Duck down the cellar hatch right beside me and clear out 6 of the pests before my flour stores are ruined!',
+      acceptLabel: 'Accept: Cellar Sweep (6 Cellar Gnawers)',
+      acceptedReply: 'You are a lifesaver! The Old Mill Cellar doors are right behind me—watch your ankles down there!'
+    },
+    stages: [
+      {
+        id: 'clear_mill_cellar_gnawers',
+        journalEntry: 'Miller Tobias asked me to climb down into the Old Mill Cellar in Whispering Meadows and defeat 6 Cellar Gnawers.',
+        objectiveLabel: 'Defeat 6 Cellar Gnawers in Old Mill Cellar',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'cellar_gnawer',
+          zoneId: 'lair_mill_cellar',
+          count: 6,
+          targetName: 'Cellar Gnawer'
+        }
+      },
+      {
+        id: 'report_miller_tobias',
+        journalEntry: 'I drove back the Cellar Gnawers in the Old Mill Cellar! I should let Miller Tobias know.',
+        objectiveLabel: 'Return to Miller Tobias in Whispering Meadows',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_miller_tobias',
+          buttonLabel: '[Side Quest] Report Cellar Cleared',
+          npcReply: 'Not a single gnawer chewing my grain sacks! Take this pouch of gold, hearty grilled perch, and healing potions—may the road treat you kindly!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 130,
+      xp: 240,
+      items: [
+        { templateId: 'health_potion', quantity: 4 },
+        { templateId: 'grilled_perch', quantity: 3 }
+      ],
+      summaryLines: ['1 Quest Point & 240 Hero XP', '4× Health Potion & 3× Grilled Perch', '130 Gold']
+    },
+    completionSummary: 'You cleared the Cellar Gnawers out of the Old Mill Cellar for Miller Tobias!'
+  },
+
+  quest_lair_prospector_shaft: {
+    id: 'quest_lair_prospector_shaft',
+    order: 27,
+    name: 'The Collapsed Drift',
+    category: 'combat',
+    difficulty: 'novice',
+    storyLine: 'side',
+    questPoints: 1,
+    startNpcId: 'npc_prospector_durn',
+    startNpcName: 'Old Prospector Durn',
+    startZoneId: 'ironpeak',
+    startLocationHint: 'Ironpeak Quarry — North Mine Shaft',
+    startHint: 'Speak to Old Prospector Durn beside the Collapsed Mine Pocket in northern Ironpeak Quarry (Lv. 7+).',
+    shortSummary:
+      'Venture into the Collapsed Mine Pocket beside Durn, drive off 5 Cavern Swoopers, and shatter the Quarry Moss Golem guarding his old ore vein.',
+    requirements: { minLevel: 7 },
+    acceptDialogue: {
+      greeting:
+        'See that timbered drift behind me? My favorite copper and iron pocket caved in—and now Cavern Swoopers and a big Quarry Moss Golem moved in! Clear out 5 swoopers and crack that golem, and I will share my mining stash.',
+      acceptLabel: 'Accept: The Collapsed Drift',
+      acceptedReply: 'Watch your helmet! Swoopers dive fast, and that Moss Golem hits like a quarry cart!'
+    },
+    stages: [
+      {
+        id: 'clear_quarry_bats',
+        journalEntry: 'Old Prospector Durn asked me to enter the Collapsed Mine Pocket in Ironpeak Quarry and defeat 5 Cavern Swoopers.',
+        objectiveLabel: 'Defeat 5 Cavern Swoopers in Collapsed Mine Pocket',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'quarry_bat',
+          zoneId: 'lair_prospector_shaft',
+          count: 5,
+          targetName: 'Cavern Swooper'
+        }
+      },
+      {
+        id: 'clear_moss_golem',
+        journalEntry: 'The swoopers are scattered! Now shatter the Quarry Moss Golem deeper inside the Collapsed Mine Pocket.',
+        objectiveLabel: 'Defeat 1 Quarry Moss Golem in Collapsed Mine Pocket',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'moss_golem',
+          zoneId: 'lair_prospector_shaft',
+          count: 1,
+          targetName: 'Quarry Moss Golem'
+        }
+      },
+      {
+        id: 'report_prospector_durn',
+        journalEntry: 'The Collapsed Mine Pocket is clear! I should return to Old Prospector Durn outside the shaft.',
+        objectiveLabel: 'Return to Old Prospector Durn in Ironpeak Quarry',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_prospector_durn',
+          buttonLabel: '[Side Quest] Claim Prospector Stash',
+          npcReply: 'Hah! You cracked that moss-backed brute clean open! Here—take these Starlight Stones and a 60% Weapon Scroll I found in the deep seam!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 310,
+      xp: 620,
+      items: [
+        { templateId: 'starlight_stone', quantity: 2 },
+        { templateId: 'scroll_60_atk', quantity: 1 }
+      ],
+      summaryLines: ['1 Quest Point & 620 Hero XP', '2× Starlight Stone & 1× 60% Weapon Scroll', '310 Gold']
+    },
+    completionSummary: 'You cleared the Collapsed Mine Pocket and shattered the Quarry Moss Golem for Old Prospector Durn!'
+  },
+
+  quest_lair_goblin_hut: {
+    id: 'quest_lair_goblin_hut',
+    order: 28,
+    name: 'Raiders of Sunbrook',
+    category: 'combat',
+    difficulty: 'novice',
+    storyLine: 'side',
+    questPoints: 1,
+    startNpcId: 'npc_scout_mara',
+    startNpcName: 'Scout Mara',
+    startZoneId: 'sunbrook_crossing',
+    startLocationHint: 'Sunbrook Crossing — Stone Bridge Plaza',
+    startHint: 'Speak to Scout Mara by the Sunbrook Crossing bridge plaza (Lv. 8+).',
+    shortSummary:
+      'Raid the smoky Goblin Raider Hut on Sunbrook Crossing’s eastern ridge and defeat 6 Goblin Looters stealing valley caravans.',
+    requirements: { minLevel: 8 },
+    acceptDialogue: {
+      greeting:
+        'Glad you crossed the bridge, adventurer. Goblin Looters built a smoky hideout hut up on the east ridge and have been pilfering supply wagons at dusk. Duck inside their hut and route 6 Goblin Looters!',
+      acceptLabel: 'Accept: Raiders of Sunbrook (6 Goblin Looters)',
+      acceptedReply: 'Good hunting! Head east past the bridge to the timber Raider Hut and hit them before they can scatter.'
+    },
+    stages: [
+      {
+        id: 'clear_goblin_looters',
+        journalEntry: 'Scout Mara asked me to enter the Goblin Raider Hut on Sunbrook Crossing’s eastern ridge and defeat 6 Goblin Looters.',
+        objectiveLabel: 'Defeat 6 Goblin Looters in Goblin Raider Hut',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'goblin_looter',
+          zoneId: 'lair_goblin_hut',
+          count: 6,
+          targetName: 'Goblin Looter'
+        }
+      },
+      {
+        id: 'report_scout_mara',
+        journalEntry: 'I broke up the Goblin Looter gang inside their Raider Hut! I should report back to Scout Mara.',
+        objectiveLabel: 'Return to Scout Mara in Sunbrook Crossing',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_scout_mara',
+          buttonLabel: '[Side Quest] Report Raider Hut Cleared',
+          npcReply: 'Clean work! The caravans can cross Sunbrook safely again. Take this bounty, seared trout, and scholar elixirs from the watch post!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 360,
+      xp: 740,
+      items: [
+        { templateId: 'seared_trout', quantity: 3 },
+        { templateId: 'elixir_scholar', quantity: 2 }
+      ],
+      summaryLines: ['1 Quest Point & 740 Hero XP', '3× Seared Trout & 2× Scholar Elixir', '360 Gold']
+    },
+    completionSummary: 'You cleared the Goblin Raider Hut on the Sunbrook ridge for Scout Mara!'
+  },
+
+  quest_lair_spider_hollow: {
+    id: 'quest_lair_spider_hollow',
+    order: 29,
+    name: 'Queen of the Silk Hollow',
+    category: 'combat',
+    difficulty: 'intermediate',
+    storyLine: 'side',
+    questPoints: 2,
+    startNpcId: 'npc_ranger_kaelen',
+    startNpcName: 'Ranger Kaelen',
+    startZoneId: 'briarwood_thicket',
+    startLocationHint: 'Briarwood Thicket — Central Watch Clearing',
+    startHint: 'Speak to Ranger Kaelen in the central clearing of Briarwood Thicket (Lv. 11+).',
+    shortSummary:
+      'Step into Spider Hollow just north of Kaelen’s camp, thin out 5 Briar Spiders, and defeat the Broodspinner weaving webs across the hollow.',
+    requirements: { minLevel: 11 },
+    acceptDialogue: {
+      greeting:
+        'See those silver webs trailing north off the clearing? A massive Broodspinner claimed Spider Hollow and her clutch is spilling onto the King’s Road. Clear 5 Briar Spiders inside the hollow and take down the Broodspinner!',
+      acceptLabel: 'Accept: Queen of the Silk Hollow',
+      acceptedReply: 'Keep moving inside the hollow so her venom never corners you—I will watch the road from here!'
+    },
+    stages: [
+      {
+        id: 'cull_hollow_spiders',
+        journalEntry: 'Ranger Kaelen asked me to enter Spider Hollow in Briarwood Thicket and defeat 5 Briar Spiders.',
+        objectiveLabel: 'Defeat 5 Briar Spiders in Spider Hollow',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'briar_spider',
+          zoneId: 'lair_spider_hollow',
+          count: 5,
+          targetName: 'Briar Spider'
+        }
+      },
+      {
+        id: 'slay_broodspinner',
+        journalEntry: 'Now track down and defeat the Broodspinner deep inside Spider Hollow!',
+        objectiveLabel: 'Defeat 1 Broodspinner in Spider Hollow',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'broodspinner',
+          zoneId: 'lair_spider_hollow',
+          count: 1,
+          targetName: 'Broodspinner'
+        }
+      },
+      {
+        id: 'report_ranger_kaelen',
+        journalEntry: 'The Broodspinner has fallen! I should report back to Ranger Kaelen in Briarwood Thicket.',
+        objectiveLabel: 'Return to Ranger Kaelen in Briarwood Thicket',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_ranger_kaelen',
+          buttonLabel: '[Side Quest] Claim Silk Hollow Bounty',
+          npcReply: 'You took down the Broodspinner single-handed! Briarwood breathes easier tonight—take these Starlight Stones, a Warding Charm, and your full ranger bounty!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 520,
+      xp: 1180,
+      items: [
+        { templateId: 'starlight_stone', quantity: 3 },
+        { templateId: 'safe_charm', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 1,180 Hero XP', '3× Starlight Stone & 1× Warding Charm', '520 Gold']
+    },
+    completionSummary: 'You slew the Broodspinner inside Spider Hollow for Ranger Kaelen!'
+  },
+
+  quest_lair_blight_burrow: {
+    id: 'quest_lair_blight_burrow',
+    order: 30,
+    name: 'Roots of the Blight',
+    category: 'combat',
+    difficulty: 'intermediate',
+    storyLine: 'side',
+    questPoints: 2,
+    startNpcId: 'npc_warden_sylvi',
+    startNpcName: 'Warden Sylvi',
+    startZoneId: 'blightwood_glade',
+    startLocationHint: 'Blightwood Glade — North Ring Trail',
+    startHint: 'Speak to Warden Sylvi along the north trail of Blightwood Glade (Lv. 14+).',
+    shortSummary:
+      'Descend into the glowing Blighted Root Cavern on Blightwood Glade’s east ridge and purge 4 Blight Spore Wardens choking the ancient elderwoods.',
+    requirements: { minLevel: 14 },
+    acceptDialogue: {
+      greeting:
+        'Look at the violet glow seeping from the east ridge—the Blighted Root Cavern is pulsing with fungal magic. Descend beneath the roots and purge 4 Blight Spore Wardens before their spores ruin the entire glade!',
+      acceptLabel: 'Accept: Roots of the Blight (4 Spore Wardens)',
+      acceptedReply: 'May the grove shield you! Bring fire or radiant strikes—their fungal bark fears clean flame.'
+    },
+    stages: [
+      {
+        id: 'purge_spore_wardens',
+        journalEntry: 'Warden Sylvi asked me to descend into the Blighted Root Cavern in Blightwood Glade and defeat 4 Blight Spore Wardens.',
+        objectiveLabel: 'Defeat 4 Blight Spore Wardens in Blighted Root Cavern',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'spore_warden',
+          zoneId: 'lair_blight_burrow',
+          count: 4,
+          targetName: 'Blight Spore Warden'
+        }
+      },
+      {
+        id: 'report_warden_sylvi',
+        journalEntry: 'I purged 4 Blight Spore Wardens inside the Blighted Root Cavern! I should return to Warden Sylvi.',
+        objectiveLabel: 'Return to Warden Sylvi in Blightwood Glade',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_warden_sylvi',
+          buttonLabel: '[Side Quest] Report Blight Purged',
+          npcReply: 'Already the air around the moat feels lighter! Accept these Starlight Stones, Waystone Runes, and my gratitude—the elderwoods will remember your name.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 740,
+      xp: 1680,
+      items: [
+        { templateId: 'starlight_stone', quantity: 4 },
+        { templateId: 'waystone_rune', quantity: 3 },
+        { templateId: 'scroll_60_armor', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 1,680 Hero XP', '4× Starlight Stone, 3× Waystone Rune & 1× 60% Armor Scroll', '740 Gold']
+    },
+    completionSummary: 'You purged the Blight Spore Wardens inside the Blighted Root Cavern for Warden Sylvi!'
+  },
+
+  // ==================== REGIONAL TOWN BOARD HUNT BOUNTIES (Heartland → Caldera) ====================
+  quest_hunt_mirrorlake_haul: {
+    id: 'quest_hunt_mirrorlake_haul',
+    order: 31,
+    name: 'Hunt: Mirrorlake Smokehouse Haul',
+    category: 'skilling',
+    difficulty: 'novice',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 1,
+    startNpcId: 'board_valenhold',
+    startNpcName: 'Valenhold Quest Board',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Fountain Plaza Quest Board',
+    startHint: 'Check the Valenhold Quest Board in Fountain Plaza to accept this lakeside fishing & cooking contract.',
+    shortSummary:
+      'Town board warrant: catch 10 fish around Mirrorlake Shores and cook 5 fish meals at a hearth kitchen for gold, Fishing & Cooking XP, and Starlight Stones.',
+    requirements: {},
+    acceptDialogue: {
+      greeting:
+        'POSTED BY THE LAKESIDE SMOKEHOUSE: Haul 10 fresh catches from Mirrorlake Shores and cook 5 fish dishes at the lakeside hearth, then sign off at the Valenhold Quest Board!',
+      acceptLabel: 'Accept Hunt: Mirrorlake Smokehouse Haul',
+      acceptedReply: 'Warrant pinned! Catch 10 fish at Mirrorlake Shores and cook 5 hot meals.'
+    },
+    stages: [
+      {
+        id: 'catch_mirrorlake_10',
+        journalEntry: 'I accepted a lakeside supply warrant from the Valenhold Quest Board: catch 10 fish at Mirrorlake Shores.',
+        objectiveLabel: 'Catch 10 fish at Mirrorlake Shores',
+        objective: {
+          kind: 'gather_fish',
+          zoneId: 'mirrorlake',
+          count: 10,
+          targetName: 'Mirrorlake Fish'
+        }
+      },
+      {
+        id: 'cook_mirrorlake_5',
+        journalEntry: 'I hauled 10 fresh catches! Now I should cook 5 meals at the Mirrorlake brick kitchen or any hearth.',
+        objectiveLabel: 'Cook 5 fish meals at a cooking station',
+        objective: {
+          kind: 'cook_recipe',
+          count: 5,
+          targetName: 'Cooked Fish Meals'
+        }
+      },
+      {
+        id: 'claim_mirrorlake_board',
+        journalEntry: 'All 10 fish caught and 5 meals cooked! I can claim my payout at the Valenhold Quest Board.',
+        objectiveLabel: 'Claim reward at Valenhold Quest Board',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_valenhold',
+          buttonLabel: '[Board Warrant] Claim Smokehouse Haul Payout',
+          npcReply: 'Valenhold Quest Board stamped PAID! Enjoy your Fishing & Cooking XP, Starlight Stones, and gold.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 260,
+      xp: 360,
+      skillXp: { fishing: 220, cooking: 200 },
+      items: [
+        { templateId: 'starlight_stone', quantity: 2 },
+        { templateId: 'grilled_perch', quantity: 4 }
+      ],
+      summaryLines: ['1 Quest Point & 360 Hero XP', '+220 Fishing XP & +200 Cooking XP', '2× Starlight Stone & 260 Gold']
+    },
+    completionSummary: 'You filled the Mirrorlake Smokehouse Haul warrant at the Valenhold Quest Board!'
+  },
+
+  quest_hunt_ironpeak_depths: {
+    id: 'quest_hunt_ironpeak_depths',
+    order: 32,
+    name: 'Hunt: Ironpeak Shaft Clearance',
+    category: 'combat',
+    difficulty: 'novice',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 2,
+    startNpcId: 'board_valenhold',
+    startNpcName: 'Valenhold Quest Board',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Fountain Plaza Quest Board',
+    startHint: 'Check the Valenhold Quest Board at Level 10+ for this ore-hauling & Deep Shafts monster clearance warrant.',
+    shortSummary:
+      'Town board warrant: mine 12 ores in Ironpeak, then clear 30 monsters inside Ironpeak Deep Shafts for Mining XP, Starlight Stones, and a 60% Weapon Scroll.',
+    requirements: { minLevel: 10 },
+    acceptDialogue: {
+      greeting:
+        'POSTED BY THE QUARRY FOREMEN: Mine 12 ore seams and push into Ironpeak Deep Shafts to clear 30 cavern monsters blocking the lower mithril galleries!',
+      acceptLabel: 'Accept Hunt: Ironpeak Shaft Clearance (30 Kills)',
+      acceptedReply: 'Warrant signed! Mine 12 ores, clear 30 Deep Shafts foes, and claim your payout at the Valenhold Quest Board.'
+    },
+    stages: [
+      {
+        id: 'mine_ironpeak_10',
+        journalEntry: 'I pulled a Quarry Foreman warrant from the Valenhold Quest Board: mine 12 ore seams.',
+        objectiveLabel: 'Mine 12 ore veins',
+        objective: {
+          kind: 'mine_ore',
+          count: 12,
+          targetName: 'Ironpeak Ores'
+        }
+      },
+      {
+        id: 'clear_ironpeak_depths_18',
+        journalEntry: 'I mined 12 ore veins! Next, push into Ironpeak Deep Shafts and clear 30 monsters.',
+        objectiveLabel: 'Defeat 30 monsters in Ironpeak Deep Shafts',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'ironpeak_depths',
+          count: 30,
+          targetName: 'Deep Shafts Monsters'
+        }
+      },
+      {
+        id: 'claim_ironpeak_board',
+        journalEntry: 'The Deep Shafts galleries are clear! Return to the Valenhold Quest Board to claim my reward.',
+        objectiveLabel: 'Claim reward at Valenhold Quest Board',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_valenhold',
+          buttonLabel: '[Board Warrant] Claim Shaft Clearance Payout',
+          npcReply: 'Valenhold Quest Board stamped PAID! Take your Mining XP, Starlight Stones, 60% Weapon Scroll, and gold.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 840,
+      xp: 1850,
+      skillXp: { mining: 420, smithing: 280 },
+      items: [
+        { templateId: 'starlight_stone', quantity: 4 },
+        { templateId: 'scroll_60_atk', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 1,850 Hero XP', '+420 Mining & +280 Smithing XP', '4× Starlight Stone, 1× 60% Weapon Scroll & 840 Gold']
+    },
+    completionSummary: 'You cleared 30 Ironpeak Deep Shafts foes and collected the Valenhold Quest Board payout!'
+  },
+
+  quest_hunt_dunes_mirage: {
+    id: 'quest_hunt_dunes_mirage',
+    order: 33,
+    name: 'Hunt: Caravan Trail Purge',
+    category: 'combat',
+    difficulty: 'intermediate',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 2,
+    startNpcId: 'board_sunscorched_dunes',
+    startNpcName: 'Oasis Caravan Quest Board',
+    startZoneId: 'sunscorched_dunes',
+    startLocationHint: 'Sunscorched Dunes — Oasis Sanctuary Board',
+    startHint: 'Check the Oasis Caravan Quest Board in Sunscorched Dunes at Level 62+ for this 25-kill desert hunt.',
+    shortSummary:
+      'Regional board warrant: clear 25 desert foes across Sunscorched Dunes to secure the oasis caravan trails for high-tier XP, Starlight Stones, and a Warding Charm.',
+    requirements: { minLevel: 62 },
+    acceptDialogue: {
+      greeting:
+        'POSTED BY THE OASIS CARAVANS: Desert stalkers and Sand Djinns are ambushing supply trains. Clear 25 monsters across Sunscorched Dunes and claim your bounty at the Oasis Board!',
+      acceptLabel: 'Accept Hunt: Caravan Trail Purge (25 Kills)',
+      acceptedReply: 'Warrant sealed! Put down 25 Sunscorched Dunes monsters and collect at the Oasis Board.'
+    },
+    stages: [
+      {
+        id: 'cull_dunes_25',
+        journalEntry: 'I pulled a caravan hunt warrant from the Oasis Caravan Quest Board: defeat 25 monsters in Sunscorched Dunes.',
+        objectiveLabel: 'Defeat 25 monsters in Sunscorched Dunes',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'sunscorched_dunes',
+          count: 25,
+          targetName: 'Sunscorched Dunes Monsters'
+        }
+      },
+      {
+        id: 'claim_dunes_board',
+        journalEntry: 'I cleared 25 foes across Sunscorched Dunes! Return to the Oasis Caravan Quest Board to claim my reward.',
+        objectiveLabel: 'Claim reward at Oasis Caravan Quest Board',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_sunscorched_dunes',
+          buttonLabel: '[Board Warrant] Claim Caravan Trail Purge Payout',
+          npcReply: 'Oasis Caravan Quest Board stamped PAID! The desert spice trains travel safe thanks to you.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 2400,
+      xp: 9800,
+      items: [
+        { templateId: 'starlight_stone', quantity: 5 },
+        { templateId: 'safe_charm', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 9,800 Hero XP', '5× Starlight Stone & 1× Warding Charm', '2,400 Gold Bounty']
+    },
+    completionSummary: 'You secured the Sunscorched Dunes caravan routes and collected the Oasis Quest Board bounty!'
+  },
+
+  quest_hunt_frostpeak_vanguard: {
+    id: 'quest_hunt_frostpeak_vanguard',
+    order: 34,
+    name: 'Hunt: Summit Watch Vanguard',
+    category: 'combat',
+    difficulty: 'experienced',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 2,
+    startNpcId: 'board_frostpeak',
+    startNpcName: 'Frostpeak Watch Board',
+    startZoneId: 'frostpeak_summit',
+    startLocationHint: 'Frostpeak Summit — Alpine Camp Board',
+    startHint: 'Check the Frostpeak Watch Board at Level 82+ for this 25-kill Frostpeak Summit hunt.',
+    shortSummary:
+      'Regional board warrant: push back 25 alpine beasts on Frostpeak Summit for massive Hero XP, Starlight Stones, and a 60% Weapon Scroll.',
+    requirements: { minLevel: 82 },
+    acceptDialogue: {
+      greeting:
+        'POSTED BY THE SUMMIT WATCH: Frost Yetis and Glacier Wyrms are closing in on the camp. Defeat 25 foes on Frostpeak Summit and collect your Vanguard payout at the board!',
+      acceptLabel: 'Accept Hunt: Summit Watch Vanguard (25 Kills)',
+      acceptedReply: 'Warrant pinned! Defeat 25 Frostpeak Summit monsters and return to the Watch Board.'
+    },
+    stages: [
+      {
+        id: 'cull_frostpeak_25',
+        journalEntry: 'I pulled an alpine warrant from the Frostpeak Watch Board: defeat 25 monsters on Frostpeak Summit.',
+        objectiveLabel: 'Defeat 25 monsters on Frostpeak Summit',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'frostpeak_summit',
+          count: 25,
+          targetName: 'Frostpeak Summit Monsters'
+        }
+      },
+      {
+        id: 'claim_frostpeak_board',
+        journalEntry: 'I cleared 25 foes on Frostpeak Summit! Return to the Frostpeak Watch Board to claim my reward.',
+        objectiveLabel: 'Claim reward at Frostpeak Watch Board',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_frostpeak',
+          buttonLabel: '[Board Warrant] Claim Summit Watch Vanguard Payout',
+          npcReply: 'Frostpeak Watch Board stamped PAID! The alpine pass stands secure.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 3600,
+      xp: 18500,
+      items: [
+        { templateId: 'starlight_stone', quantity: 6 },
+        { templateId: 'scroll_60_atk', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 18,500 Hero XP', '6× Starlight Stone & 1× 60% Weapon Scroll', '3,600 Gold Bounty']
+    },
+    completionSummary: 'You held the alpine ridge and collected the Frostpeak Watch Board vanguard bounty!'
+  },
+
+  quest_hunt_caldera_dominion: {
+    id: 'quest_hunt_caldera_dominion',
+    order: 35,
+    name: 'Hunt: Caldera Rim Dominion',
+    category: 'combat',
+    difficulty: 'master',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 2,
+    startNpcId: 'board_caldera',
+    startNpcName: 'Caldera Watch Board',
+    startZoneId: 'obsidian_caldera',
+    startLocationHint: 'Obsidian Caldera — Watch Brazier Board',
+    startHint: 'Check the Caldera Watch Board in Obsidian Caldera at Level 122+ for this 25-kill volcanic hunt.',
+    shortSummary:
+      'Regional board warrant: banish 25 volcanic monsters across Obsidian Caldera for apex Hero XP, Starlight Stones, and Warding Charms.',
+    requirements: { minLevel: 122 },
+    acceptDialogue: {
+      greeting:
+        'POSTED BY THE CALDERA WATCH: Magma Hounds and Pyro Acolytes are overwhelming the rim. Banish 25 volcanic foes across Obsidian Caldera and collect an apex bounty at the Watch Board!',
+      acceptLabel: 'Accept Hunt: Caldera Rim Dominion (25 Kills)',
+      acceptedReply: 'Basalt warrant claimed! Banish 25 Obsidian Caldera monsters and claim at the Watch Board.'
+    },
+    stages: [
+      {
+        id: 'cull_caldera_25',
+        journalEntry: 'I pulled a volcanic warrant from the Caldera Watch Board: defeat 25 monsters in Obsidian Caldera.',
+        objectiveLabel: 'Defeat 25 monsters in Obsidian Caldera',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'obsidian_caldera',
+          count: 25,
+          targetName: 'Obsidian Caldera Monsters'
+        }
+      },
+      {
+        id: 'claim_caldera_board',
+        journalEntry: 'I banished 25 volcanic foes in Obsidian Caldera! Return to the Caldera Watch Board to claim my reward.',
+        objectiveLabel: 'Claim reward at Caldera Watch Board',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_caldera',
+          buttonLabel: '[Board Warrant] Claim Caldera Rim Dominion Payout',
+          npcReply: 'Caldera Watch Board stamped PAID! Your mastery over the volcanic rim is unmatched.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 5800,
+      xp: 36000,
+      items: [
+        { templateId: 'starlight_stone', quantity: 8 },
+        { templateId: 'safe_charm', quantity: 2 }
+      ],
+      summaryLines: ['2 Quest Points & 36,000 Hero XP', '8× Starlight Stone & 2× Warding Charm', '5,800 Gold Bounty']
+    },
+    completionSummary: 'You dominated the volcanic rim and claimed the Caldera Watch Board bounty!'
+  },
+
+  quest_hunt_outpost_catacombs: {
+    id: 'quest_hunt_outpost_catacombs',
+    order: 35.1,
+    name: 'Hunt: Outpost & Catacomb Reckoning',
+    category: 'combat',
+    difficulty: 'intermediate',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 2,
+    startNpcId: 'board_goblin_outpost',
+    startNpcName: 'Outpost Bounty Board',
+    startZoneId: 'goblin_outpost',
+    startLocationHint: 'Goblin Outpost — North Watchpost Board',
+    startHint: 'Check the Outpost Bounty Board in Goblin Outpost at Level 22+ for this 25-kill Era 2 frontier hunt.',
+    shortSummary:
+      'Regional board warrant: thin out 25 raiders at Goblin Outpost for generous Era 2 Hero XP, Starlight Stones, and a 60% Weapon Scroll.',
+    requirements: { minLevel: 22 },
+    acceptDialogue: {
+      greeting:
+        'POSTED BY SCOUT CAPTAIN DREN: Goblin raiders keep swarming the timber stockade! Defeat 25 monsters in Goblin Outpost and collect your frontier payout at the board.',
+      acceptLabel: 'Accept Hunt: Outpost & Catacomb Reckoning (25 Kills)',
+      acceptedReply: 'Warrant pinned! Defeat 25 Goblin Outpost foes and claim your bounty at the board.'
+    },
+    stages: [
+      {
+        id: 'cull_outpost_25',
+        journalEntry: 'I pulled an Era 2 warrant from the Outpost Bounty Board: defeat 25 monsters in Goblin Outpost.',
+        objectiveLabel: 'Defeat 25 monsters in Goblin Outpost',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'goblin_outpost',
+          count: 25,
+          targetName: 'Goblin Outpost Raiders'
+        }
+      },
+      {
+        id: 'claim_outpost_board',
+        journalEntry: 'I cleared 25 raiders at Goblin Outpost! Return to the Outpost Bounty Board to claim my reward.',
+        objectiveLabel: 'Claim reward at Outpost Bounty Board',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_goblin_outpost',
+          buttonLabel: '[Board Warrant] Claim Outpost Frontier Payout',
+          npcReply: 'Outpost Bounty Board stamped PAID! Scout Captain Dren sends his regards.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 1150,
+      xp: 4800,
+      items: [
+        { templateId: 'starlight_stone', quantity: 4 },
+        { templateId: 'scroll_60_atk', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 4,800 Hero XP', '4× Starlight Stone & 1× 60% Weapon Scroll', '1,150 Gold Bounty']
+    },
+    completionSummary: 'You broke the Goblin Outpost stockade push and claimed the Outpost Bounty Board warrant!'
+  },
+
+  quest_hunt_ruins_citadel: {
+    id: 'quest_hunt_ruins_citadel',
+    order: 35.2,
+    name: 'Hunt: Shattered Ruins Warfront',
+    category: 'combat',
+    difficulty: 'experienced',
+    storyLine: 'side',
+    isGrindHunt: true,
+    questPoints: 2,
+    startNpcId: 'board_ruins',
+    startNpcName: 'Shattered Citadel Warboard',
+    startZoneId: 'ruins',
+    startLocationHint: 'Ashen Ruins — Northern Vanguard Warboard',
+    startHint: 'Check the Shattered Citadel Warboard in Ashen Ruins at Level 44+ for this 25-kill Era 3 hunt.',
+    shortSummary:
+      'Regional board warrant: push back 25 Orc Marauders and Ember Imps in Ashen Ruins for strong Era 3 Hero XP, Starlight Stones, and a Warding Charm.',
+    requirements: { minLevel: 44 },
+    acceptDialogue: {
+      greeting:
+        'POSTED BY MARSHAL KAELEN: Orc warbands and Ember Imps are choking the ruins courtyard. Defeat 25 monsters in Ashen Ruins and collect your warfront payout at the board!',
+      acceptLabel: 'Accept Hunt: Shattered Ruins Warfront (25 Kills)',
+      acceptedReply: 'Warfront order signed! Defeat 25 Ashen Ruins foes and report back to the board.'
+    },
+    stages: [
+      {
+        id: 'cull_ruins_25',
+        journalEntry: 'I pulled an Era 3 warfront warrant from the Shattered Citadel Warboard: defeat 25 monsters in Ashen Ruins.',
+        objectiveLabel: 'Defeat 25 monsters in Ashen Ruins',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'ruins',
+          count: 25,
+          targetName: 'Ashen Ruins Warband'
+        }
+      },
+      {
+        id: 'claim_ruins_board',
+        journalEntry: 'I drove back 25 foes across Ashen Ruins! Return to the Shattered Citadel Warboard to claim my reward.',
+        objectiveLabel: 'Claim reward at Shattered Citadel Warboard',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'board_ruins',
+          buttonLabel: '[Board Warrant] Claim Warfront Bounty Payout',
+          npcReply: 'Shattered Citadel Warboard stamped PAID! The vanguard pushes south with your momentum.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 2100,
+      xp: 9800,
+      items: [
+        { templateId: 'starlight_stone', quantity: 5 },
+        { templateId: 'safe_charm', quantity: 1 }
+      ],
+      summaryLines: ['2 Quest Points & 9,800 Hero XP', '5× Starlight Stone & 1× Warding Charm', '2,100 Gold Bounty']
+    },
+    completionSummary: 'You shattered the Ashen Ruins frontline and claimed the Warboard bounty!'
+  },
+
+  // ==================== ERA 1 HEARTLAND CROSS-SKILL & EXPLORATION QUESTS ====================
+  quest_era1_hearth_and_hunt: {
+    id: 'quest_era1_hearth_and_hunt',
+    order: 36,
+    name: 'Hearth & Boar Roast',
+    category: 'skilling',
+    difficulty: 'novice',
+    storyLine: 'side',
+    questPoints: 1,
+    startNpcId: 'npc_miller_tobias',
+    startNpcName: 'Miller Tobias',
+    startZoneId: 'meadows',
+    startLocationHint: 'Whispering Meadows — Old Mill Crossroads',
+    startHint: 'Speak to Miller Tobias outside the Old Mill ruins in Whispering Meadows (Lv. 4+).',
+    shortSummary:
+      'Hunt Wild Boars for fresh boar haunches, forage Sunleaf Herbs, and cook a Hearty Boar Roast at a Tier 2 Brick Kitchen to learn how combat drops power up Cooking.',
+    requirements: { minLevel: 4 },
+    acceptDialogue: {
+      greeting:
+        'Wild Boars in the north meadow drop prime haunches—pair one with Sunleaf Herbs and oak firewood at a Brick Kitchen and you have a feast that boosts ATK, DEF, and regeneration!',
+      acceptLabel: 'Accept: Hearth & Boar Roast',
+      acceptedReply: 'Hunt 3 Wild Boars, forage 2 Sunleaf Herbs, and cook 1 Hearty Boar Roast at a Tier 2 Brick Kitchen!'
+    },
+    stages: [
+      {
+        id: 'hunt_boars_for_roast',
+        journalEntry: 'Miller Tobias told me Wild Boars drop fresh haunches for Cooking. I should defeat 3 Wild Boars in Whispering Meadows.',
+        objectiveLabel: 'Defeat 3 Wild Boars in Whispering Meadows',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'wild_boar',
+          count: 3,
+          targetName: 'Wild Boar'
+        }
+      },
+      {
+        id: 'gather_sunleaf_for_roast',
+        journalEntry: 'Now I need 2 fresh Sunleaf Herbs to season the boar roast.',
+        objectiveLabel: 'Gather 2 Sunleaf Herbs from Herb Patches',
+        objective: {
+          kind: 'gather_herb',
+          herbTemplateId: 'sunleaf_herb',
+          count: 2,
+          targetName: 'Sunleaf Herb'
+        }
+      },
+      {
+        id: 'cook_boar_roast_dish',
+        journalEntry: 'I have boar hunting and herb foraging down! Now cook 1 Hearty Boar Roast at a Tier 2 Brick Kitchen (Valenhold Plaza, Mirrorlake, or Whisperwood).',
+        objectiveLabel: 'Cook 1 Hearty Boar Roast at a Tier 2 Brick Kitchen',
+        objective: {
+          kind: 'cook_recipe',
+          recipeId: 'cook_boar_roast',
+          outputTemplateId: 'boar_roast_platter',
+          count: 1,
+          targetName: 'Hearty Boar Roast'
+        }
+      },
+      {
+        id: 'report_tobias_roast',
+        journalEntry: 'I cooked a sizzling Hearty Boar Roast! Return to Miller Tobias outside the Old Mill in Whispering Meadows.',
+        objectiveLabel: 'Return to Miller Tobias in Whispering Meadows',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_miller_tobias',
+          buttonLabel: '[Cross-Skill Quest] Report Boar Roast Cooked',
+          npcReply: 'I could smell that Sunleaf sear from the Old Mill! Take these Herb-Seared Skewers and extra Boar Roasts for your adventures.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 220,
+      xp: 420,
+      skillXp: { cooking: 160, herblore: 100 },
+      items: [
+        { templateId: 'angler_herb_skewer', quantity: 2 },
+        { templateId: 'boar_roast_platter', quantity: 2 }
+      ],
+      summaryLines: [
+        '1 Quest Point & 420 Hero XP',
+        '+160 Cooking XP & +100 Herblore XP',
+        '2× Herb-Seared Perch Skewer & 2× Hearty Boar Roast',
+        '220 Gold'
+      ]
+    },
+    completionSummary: 'You hunted Wild Boars, foraged Sunleaf, and cooked a Hearty Boar Roast for Miller Tobias!'
+  },
+
+  quest_era1_slime_crack_delve: {
+    id: 'quest_era1_slime_crack_delve',
+    order: 37,
+    name: 'Crystals of Slime Crack',
+    category: 'skilling',
+    difficulty: 'novice',
+    storyLine: 'side',
+    questPoints: 1,
+    startNpcId: 'npc_healer',
+    startNpcName: 'Sister Elara',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven — Sanctuary Square',
+    startHint: 'Speak to Sister Elara by the Valenhold Sanctuary Fountain (Lv. 5+).',
+    shortSummary:
+      'Uncover the hidden Slime Crack fissure in southwest Whispering Meadows, defeat 4 Crystal Slimes for Viscous Slime Gel, and brew a Prospector’s Fortune Tonic at the Cauldron.',
+    requirements: { minLevel: 5 },
+    acceptDialogue: {
+      greeting:
+        'Scouts spotted a glowing fissure called Slime Crack along Whispering Meadows’ southwest cliffs! Crystal Slimes inside drop pure Viscous Slime Gel—perfect for brewing Prospector’s Fortune Tonics that supercharge every gathering skill.',
+      acceptLabel: 'Accept: Crystals of Slime Crack',
+      acceptedReply: 'Find Slime Crack in southwest Whispering Meadows, clear 4 Crystal Slimes, and brew 1 Prospector’s Fortune Tonic at my Sanctuary Cauldron!'
+    },
+    stages: [
+      {
+        id: 'visit_slime_crack',
+        journalEntry: 'Sister Elara asked me to find the hidden Slime Crack cavern along Whispering Meadows’ southwest cliffs.',
+        objectiveLabel: 'Discover and enter Slime Crack (SW Whispering Meadows)',
+        objective: {
+          kind: 'visit_zone',
+          zoneId: 'lair_slime_crack',
+          zoneName: 'Slime Crack'
+        }
+      },
+      {
+        id: 'slay_crystal_slimes',
+        journalEntry: 'I found Slime Crack! Now defeat 4 Crystal Slimes inside to collect Viscous Slime Gel.',
+        objectiveLabel: 'Defeat 4 Crystal Slimes inside Slime Crack',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'crystal_slime',
+          zoneId: 'lair_slime_crack',
+          count: 4,
+          targetName: 'Crystal Slime'
+        }
+      },
+      {
+        id: 'brew_prospector_tonic',
+        journalEntry: 'With Viscous Slime Gel and a Sunleaf Herb in hand, brew 1 Prospector’s Fortune Tonic at a Herblore Cauldron.',
+        objectiveLabel: 'Brew 1 Prospector’s Fortune Tonic at a Cauldron',
+        objective: {
+          kind: 'brew_elixir',
+          recipeId: 'brew_tonic_prospector',
+          outputTemplateId: 'tonic_prospector',
+          count: 1,
+          targetName: "Prospector's Fortune Tonic"
+        }
+      },
+      {
+        id: 'report_elara_slime_crack',
+        journalEntry: 'I brewed a shimmering Prospector’s Fortune Tonic! Return to Sister Elara in Valenhold Haven.',
+        objectiveLabel: 'Return to Sister Elara in Valenhold Haven',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_healer',
+          buttonLabel: '[Cross-Skill Quest] Show Prospector Tonic',
+          npcReply: 'Flawless brewing! Keep two extra Prospector’s Tonics and Starlight Stones—remember, tonics stack right on top of cooked food!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 260,
+      xp: 520,
+      skillXp: { herblore: 180 },
+      items: [
+        { templateId: 'tonic_prospector', quantity: 2 },
+        { templateId: 'starlight_stone', quantity: 2 }
+      ],
+      summaryLines: [
+        '1 Quest Point & 520 Hero XP',
+        '+180 Herblore XP',
+        "2× Prospector's Fortune Tonic & 2× Starlight Stone",
+        '260 Gold'
+      ]
+    },
+    completionSummary: 'You uncovered Slime Crack, felled Crystal Slimes, and brewed a Prospector’s Fortune Tonic for Sister Elara!'
+  },
+
+  quest_era1_heartwood_masterwork: {
+    id: 'quest_era1_heartwood_masterwork',
+    order: 38,
+    name: 'Heartwood Masterwork',
+    category: 'skilling',
+    difficulty: 'intermediate',
+    storyLine: 'side',
+    questPoints: 2,
+    startNpcId: 'npc_warden_sylvi',
+    startNpcName: 'Warden Sylvi',
+    startZoneId: 'blightwood_glade',
+    startLocationHint: 'Blightwood Glade — North Ring Trail',
+    startHint: 'Speak to Warden Sylvi along the north trail of Blightwood Glade (Lv. 14+).',
+    shortSummary:
+      'Uncover Blighted Root Cavern, claim an Elder Blightwood Heartcore from Blightwood’s guardians or Elder Blightwood, bring it to Orin’s Tier 3 Indoor Grand Smithy, and forge a Heartland Sovereign Masterwork!',
+    requirements: { minLevel: 14 },
+    acceptDialogue: {
+      greeting:
+        'An Elder Blightwood Heartcore—dropped by Elder Blightwood, Blight Spore Wardens, or the Crypt Warden—can be tempered inside Orin’s Tier 3 Indoor Grand Smithy into a Heartland Sovereign Masterwork!',
+      acceptLabel: 'Accept: Heartwood Masterwork',
+      acceptedReply: 'Uncover Blighted Root Cavern, carry an Elder Blightwood Heartcore to Orin in Valenhold, and forge a Heartland Sovereign Masterwork!'
+    },
+    stages: [
+      {
+        id: 'visit_blight_burrow_masterwork',
+        journalEntry: 'Warden Sylvi sent me to uncover the Blighted Root Cavern along Blightwood Glade’s eastern ridge.',
+        objectiveLabel: 'Discover and enter Blighted Root Cavern (Blightwood Glade)',
+        objective: {
+          kind: 'visit_zone',
+          zoneId: 'lair_blight_burrow',
+          zoneName: 'Blighted Root Cavern'
+        }
+      },
+      {
+        id: 'deliver_heartcore_to_orin',
+        journalEntry: 'Now earn an Elder Blightwood Heartcore (from Blight Spore Wardens, Elder Blightwood, or the Crypt Warden) and show it to Forgemaster Orin inside his Valenhold Grand Smithy.',
+        objectiveLabel: 'Show 1 Elder Blightwood Heartcore to Forgemaster Orin (Valenhold)',
+        objective: {
+          kind: 'deliver_item',
+          npcId: 'npc_blacksmith',
+          itemTemplateId: 'blightwood_heartcore',
+          count: 1,
+          consume: false,
+          buttonLabel: '[Masterwork Quest] Show Elder Blightwood Heartcore',
+          missingHint: 'Bring an Elder Blightwood Heartcore from Elder Blightwood, Blight Spore Wardens (Blighted Root Cavern), or Crypt Warden!',
+          npcReply: 'By the bellows, it’s humming with ancient sap-fire! Keep it in your pack and step up to my Tier 3 Grand Anvil right here to forge your Heartland Sovereign Masterwork!'
+        }
+      },
+      {
+        id: 'forge_heartwood_masterwork',
+        journalEntry: 'Orin inspected my Heartcore! Forge any Heartland Sovereign Masterwork (Greatsword, Warbow, Runestaff, or Sovereign Mantle) at Orin’s Tier 3 Indoor Grand Foundry.',
+        objectiveLabel: "Forge a Heartland Sovereign Masterwork at Orin's Grand Foundry",
+        objective: {
+          kind: 'smith_recipe',
+          recipeIds: [
+            'smith_heartwood_greatsword',
+            'smith_heartwood_warbow',
+            'smith_heartwood_runestaff',
+            'smith_heartwood_mantle'
+          ],
+          count: 1,
+          targetName: 'Heartland Sovereign Masterwork'
+        }
+      },
+      {
+        id: 'report_sylvi_masterwork',
+        journalEntry: 'I forged a Heartland Sovereign Masterwork in Orin’s Grand Foundry! Return to Warden Sylvi in Blightwood Glade.',
+        objectiveLabel: 'Return to Warden Sylvi in Blightwood Glade',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_warden_sylvi',
+          buttonLabel: '[Masterwork Quest] Present Heartwood Masterwork',
+          npcReply: 'Magnificent—the living grain of the elderwoods sings along the edge! You have truly mastered Heartland Valleys.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 2,
+      gold: 950,
+      xp: 2400,
+      skillXp: { smithing: 420 },
+      items: [
+        { templateId: 'starlight_stone', quantity: 4 },
+        { templateId: 'heartland_banquet', quantity: 2 },
+        { templateId: 'safe_charm', quantity: 1 }
+      ],
+      summaryLines: [
+        '2 Quest Points & 2,400 Hero XP',
+        '+420 Smithing XP',
+        '4× Starlight Stone, 2× Heartland Feast Banquet & 1× Warding Charm',
+        '950 Gold'
+      ]
+    },
+    completionSummary: 'You forged a Heartland Sovereign Masterwork in Orin’s Tier 3 Grand Foundry using an Elder Blightwood Heartcore!'
+  },
+
+  quest_era1_forged_for_briar: {
+    id: 'quest_era1_forged_for_briar',
+    order: 35.5,
+    name: 'Forged for the Thicket',
+    category: 'skilling',
+    difficulty: 'novice',
+    storyLine: 'side',
+    questPoints: 1,
+    startNpcId: 'npc_blacksmith',
+    startNpcName: 'Orin the Forgemaster',
+    startZoneId: 'valenhold_forge',
+    startLocationHint: "Valenhold Haven — Orin's Smithy",
+    startHint: "Speak to Orin the Forgemaster inside Orin's Smithy once you reach Level 4.",
+    shortSummary:
+      'Bridge the road from Whispering Meadows to Briarwood: gather Ironpeak copper, forge a Bronze Pioneer armor piece or Lv.5 mainland weapon upgrade at Orin’s Anvil, and learn how extra crafts fuel your purse.',
+    requirements: { minLevel: 4 },
+    acceptDialogue: {
+      greeting:
+        'A Starfall shortsword gets you through the Meadows, sure—but the wolves and spiders past the brook chew right through light starter metal. Smelt fresh Ironpeak bronze and hammer yourself real mainland steel or armor right here on my anvil.',
+      acceptLabel: 'Accept: Forged for the Thicket',
+      acceptedReply:
+        'Head up to Ironpeak Quarry for 6 Copper Ore, smelt Bronze Bars, and forge a Bronze Pioneer armor piece or Lv.5 mainland weapon upgrade at my anvil!'
+    },
+    stages: [
+      {
+        id: 'mine_mainland_copper',
+        journalEntry:
+          'Orin wants me to mine 6 fresh Copper Ore up in Ironpeak Quarry (north-west of Valenhold) to stock my forging bench.',
+        objectiveLabel: 'Mine 6 Copper Ore in Ironpeak Quarry',
+        objective: {
+          kind: 'mine_ore',
+          oreTemplateId: 'copper_ore',
+          zoneId: 'ironpeak',
+          count: 6,
+          targetName: 'Ironpeak Copper Ore'
+        }
+      },
+      {
+        id: 'forge_mainland_upgrade',
+        journalEntry:
+          'With mainland ore ready, smelt Bronze Bars and forge any Bronze Pioneer armor piece, Lv.5 power weapon (Forged Bronze Broadsword, Silk-Strung Oak Bow, or Sunleaf Channeler Staff), or Heartland Forged gear at the Forge!',
+        objectiveLabel: 'Forge a Bronze Pioneer piece or Lv.5+ Upgrade Gear',
+        objective: {
+          kind: 'smith_recipe',
+          recipeIds: [
+            'smith_bronze_traveler_helm',
+            'smith_bronze_traveler_cuirass',
+            'smith_bronze_traveler_boots',
+            'smith_bronze_traveler_buckler',
+            'smith_bronze_broadsword',
+            'woodcraft_silkstrung_bow',
+            'woodcraft_sunleaf_staff',
+            'craft_boarhide_bracers',
+            'craft_boarhide_vest',
+            'smith_heartland_ward_helm',
+            'smith_heartland_ward_mail',
+            'smith_heartland_ward_greaves'
+          ],
+          count: 1,
+          targetName: 'Forged Mainland Gear'
+        }
+      },
+      {
+        id: 'report_orin_forged',
+        journalEntry:
+          'Freshly forged mainland gear in hand! Let me show Orin the Forgemaster inside Orin’s Smithy.',
+        objectiveLabel: "Show your forged gear to Orin inside Orin's Smithy",
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_blacksmith',
+          buttonLabel: '[Forged for the Thicket] Show Orin your mainland craftwork',
+          npcReply:
+            'Now THAT has ring to it! Wear your best set into Briarwood and the PQs—and whenever you mine extra ore to level Smithing, hammer spare pieces and sell them to Bram or on Aurelia’s Grand Exchange for clean profit!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 260,
+      xp: 480,
+      skillXp: { mining: 120, smithing: 180 },
+      items: [
+        { templateId: 'bronze_bar', quantity: 3 },
+        { templateId: 'starlight_stone', quantity: 2 }
+      ],
+      summaryLines: [
+        '1 Quest Point & 480 Hero XP',
+        '+180 Smithing XP & +120 Mining XP',
+        '3× Bronze Bar, 2× Starlight Stone & 260 Gold'
+      ]
+    },
+    completionSummary:
+      'You mined Ironpeak Copper, forged real mainland combat gear, and learned how crafting spare sets turns skilling into steady gold!'
+  },
+
+  // ==================== STARFALL ARCHIPELAGO PROLOGUE (4-MAP HANDS-ON TUTORIAL) ====================
+  quest_tut_01_awakening: {
+    id: 'quest_tut_01_awakening',
+    order: 901,
+    name: 'Starfall Ch. 1: Waking on the Shore',
+    difficulty: 'novice',
+    category: 'story',
+    storyLine: 'main',
+    chapterLabel: 'Starfall 1/6',
+    isTutorialQuest: true,
+    nextQuestId: 'quest_tut_02_training_yard',
+    questPoints: 0,
+    shortSummary: 'Leave the wreck of the Dawnrunner behind, meet Elder Lyra at Starfall Watchhouse, and slip on a dry traveler’s cloak.',
+    startNpcId: 'npc_tutorial_guide',
+    startNpcName: 'Elder Lyra',
+    startZoneId: 'tutorial_island',
+    startLocationHint: 'Starfall Landing • Watchhouse Square',
+    startHint: 'Head east from the Dawnrunner wreckage into Starfall Watchhouse Square and speak with Elder Lyra.',
+    requirements: {},
+    onStageItems: {
+      meet_lyra: [{ templateId: 'starfall_novice_cape', quantity: 1 }]
+    },
+    acceptDialogue: {
+      greeting:
+        'Easy there—catch your breath before your legs give out! We watched the Dawnrunner break on the reef in that violet squall before dawn. Come up to the watchhouse square and let’s get something dry over your shoulders.',
+      acceptLabel: 'Speak with Elder Lyra',
+      acceptedReply: 'Here, take this Starfall Novice Cape out of my cedar chest. Slip it on from your Bag and let me see if you can stand straight in the breeze.'
+    },
+    stages: [
+      {
+        id: 'meet_lyra',
+        journalEntry: 'A violet squall drove the Valenhold ferry Dawnrunner onto Starfall’s reef. Elder Lyra is waving from the watchhouse square just east of the wreckage.',
+        objectiveLabel: 'Head east from the wreck & speak with Elder Lyra',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_tutorial_guide',
+          buttonLabel: 'Speak with Elder Lyra',
+          npcReply:
+            'Still got saltwater in your hair after that reef crossing—here, slip this dry Starfall Novice Cape on from your Bag before the sea breeze chills you through.'
+        }
+      },
+      {
+        id: 'equip_novice_cape',
+        journalEntry:
+          'Elder Lyra handed me a warm Starfall Novice Cape! I should open my Bag (B) and put it on.',
+        objectiveLabel: 'Open Bag & equip Starfall Novice Cape',
+        objective: {
+          kind: 'equip_item',
+          itemTemplateId: 'starfall_novice_cape',
+          targetName: 'Starfall Novice Cape'
+        }
+      },
+      {
+        id: 'report_lyra_gear',
+        journalEntry: 'The Starfall Novice Cape fits cleanly! Let me check back in with Elder Lyra.',
+        objectiveLabel: 'Speak with Elder Lyra again',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_tutorial_guide',
+          buttonLabel: 'Show Elder Lyra the cape fits',
+          npcReply:
+            'Much better—now you look ready to cross the island instead of dragged off a reef. Captain Garrick is waiting up in the Training Yard north-east of here whenever you’re ready to test your footing.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 0,
+      gold: 25,
+      xp: 320,
+      items: [{ templateId: 'health_potion', quantity: 2 }],
+      summaryLines: ['Level Up to Lv. 2 (+5 Stat Points & +1 Ability Point)', '2× Health Potion & 25 Gold', 'Unlocks Captain Garrick’s Training Yard']
+    },
+    completionSummary: 'You recovered from the Dawnrunner wreck at Starfall Watchhouse and earned your first level up!'
+  },
+
+  quest_tut_02_training_yard: {
+    id: 'quest_tut_02_training_yard',
+    order: 902,
+    name: 'Starfall Ch. 2: Stick, Step & Survival',
+    difficulty: 'novice',
+    category: 'combat',
+    storyLine: 'main',
+    chapterLabel: 'Starfall 2/6',
+    isTutorialQuest: true,
+    nextQuestId: 'quest_tut_03_grove_survival',
+    questPoints: 0,
+    shortSummary:
+      'Learn fighting basics with your starter stick, practice Step dodging and aimed abilities, invest Ability/Stat Points, and clear 6 Tidepool Cove critters for Captain Garrick.',
+    startNpcId: 'npc_tut_captain',
+    startNpcName: 'Captain Garrick',
+    startZoneId: 'tutorial_island',
+    startLocationHint: 'Starfall Landing • North-East Training Yard',
+    startHint: 'Speak with Captain Garrick in the fenced Training Yard north-east of Elder Lyra.',
+    requirements: { completedQuests: ['quest_tut_01_awakening'] },
+    acceptDialogue: {
+      greeting:
+        'Look at that driftwood weapon in your grip—every hero in Valenhold started with worse, trust me. Before you go foraging across the island, let’s get your stance honest on my straw dummies and clear the Tidepool beach.',
+      acceptLabel: 'Begin Combat Training',
+      acceptedReply: 'Good! Give those straw dummies four solid strikes first so I can see how you balance your weight.'
+    },
+    stages: [
+      {
+        id: 'hit_dummies',
+        journalEntry: 'Captain Garrick wants me to practice 4 basic strikes on the Straw Practice Dummies with my starter weapon.',
+        objectiveLabel: 'Land 4 attacks on Straw Practice Dummies',
+        objective: {
+          kind: 'attack_dummy',
+          count: 4,
+          targetName: 'Dummy Strikes'
+        }
+      },
+      {
+        id: 'cast_step',
+        journalEntry: 'Now Captain Garrick wants me to test my Step dodge (Shift / Step button) so I can get clear of heavy hits.',
+        objectiveLabel: 'Use your Step dodge ability (Shift / Step)',
+        objective: {
+          kind: 'use_move_ability',
+          count: 1,
+          targetName: 'Step Dodge'
+        }
+      },
+      {
+        id: 'cast_combat_ability',
+        journalEntry:
+          'Next up: aim and land 3 hits with Pebble (Slot 1 — tap or hold-and-aim the ability button).',
+        objectiveLabel: 'Hit targets 3 times with Pebble (Slot 1)',
+        objective: {
+          kind: 'hit_combat_ability',
+          count: 3,
+          targetName: 'Combat Ability Hits'
+        }
+      },
+      {
+        id: 'spend_ability_point',
+        journalEntry:
+          'Time to grow stronger: open Abilities and spend an Ability Point in my Ability Tree.',
+        objectiveLabel: 'Open Abilities & spend 1 Ability Point',
+        objective: {
+          kind: 'spend_sp',
+          count: 1,
+          targetName: 'Ability Point Spent'
+        }
+      },
+      {
+        id: 'spend_stat_point',
+        journalEntry:
+          'I earned Stat Points from hitting Level 2! Open Stats / Character and invest them into my attributes.',
+        objectiveLabel: 'Open Stats & spend Stat Points',
+        objective: {
+          kind: 'spend_ap',
+          count: 1,
+          targetName: 'Stat Points Spent'
+        }
+      },
+      {
+        id: 'clear_tidepool_cove',
+        journalEntry:
+          'Time to survive real wild critters with my starter weapon! Head south to Tidepool Cove and defeat 6 Tidepool Slimes or Sand Crabs.',
+        objectiveLabel: 'Defeat 6 Tidepool Slimes or Sand Crabs',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'tutorial_island',
+          count: 6,
+          targetName: 'Tidepool Critters'
+        }
+      },
+      {
+        id: 'report_garrick',
+        journalEntry: 'Tidepool Cove is clear—though I can definitely feel why I’ll want a real forged weapon soon! Report back to Captain Garrick.',
+        objectiveLabel: 'Report back to Captain Garrick',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_tut_captain',
+          buttonLabel: 'Report Tidepool Cove cleared',
+          npcReply:
+            'Not bad at all for a driftwood start! Take these Starfall Training Gloves—then head east into Starfall Grove to learn living off the land with Pip and hammering real bronze with Bramwell.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 0,
+      gold: 40,
+      xp: 260,
+      items: [
+        { templateId: 'starfall_training_gloves', quantity: 1 },
+        { templateId: 'health_potion', quantity: 2 }
+      ],
+      summaryLines: ['Starfall Training Gloves (+2 ATK/MAG, +1 DEF)', '2× Health Potion, 40 Gold & 260 Hero XP', 'Road East → Starfall Grove']
+    },
+    completionSummary: 'You survived Tidepool Cove with your starter weapon and earned Captain Garrick’s Training Gloves!'
+  },
+
+  quest_tut_03_grove_survival: {
+    id: 'quest_tut_03_grove_survival',
+    order: 903,
+    name: 'Starfall Ch. 3: Net, Axe & Hearth',
+    difficulty: 'novice',
+    category: 'skilling',
+    storyLine: 'main',
+    chapterLabel: 'Starfall 3/6',
+    isTutorialQuest: true,
+    nextQuestId: 'quest_tut_04_copper_and_anvil',
+    questPoints: 0,
+    shortSummary:
+      'Borrow Pip’s Starfall Net & Hatchet onto your Tool Belt, net 4 fresh fish, chop 4 oak logs (for cooking fuel and your first weapon!), and cook 2 Grilled Perch.',
+    startNpcId: 'npc_tut_pip',
+    startNpcName: 'Pip the Camp Cook',
+    startZoneId: 'tutorial_grove',
+    startLocationHint: 'Starfall Grove • Hearthside Pond Pier (South-West)',
+    startHint: 'Take the east road from Starfall Landing into Starfall Grove and speak with Pip by the pond.',
+    requirements: { completedQuests: ['quest_tut_02_training_yard'] },
+    onAcceptItems: [
+      { templateId: 'starfall_practice_net', quantity: 1, slotIntoToolBelt: true },
+      { templateId: 'starfall_practice_hatchet', quantity: 1, slotIntoToolBelt: true }
+    ],
+    acceptDialogue: {
+      greeting:
+        'Garrick sent another hungry recruit down the hill? Good—potions patch cuts, but hot fish keeps your legs moving all afternoon. Take my spare net and hatchet onto your belt and let’s put dinner over the coals.',
+      acceptLabel: 'Borrow Pip’s Net & Hatchet',
+      acceptedReply:
+        'Snapped right onto your belt! Step out on the pier and haul in 4 fish, then fell 4 oaks so we have firewood and spare timber for Bramwell’s forge up north.'
+    },
+    stages: [
+      {
+        id: 'catch_grove_fish',
+        journalEntry:
+          'Pip loaned me a Starfall Practice Net on my Tool Belt. Step onto the wooden pier and net 4 fish from the shoals!',
+        objectiveLabel: 'Net 4 fish from the Starfall Pond Pier',
+        objective: {
+          kind: 'gather_fish',
+          zoneId: 'tutorial_grove',
+          count: 4,
+          targetName: 'Starfall Fish'
+        }
+      },
+      {
+        id: 'chop_grove_oak',
+        journalEntry: 'Fresh fish caught! Now chop 4 Oak Trees in Starfall Grove for hearth firewood and spare oak timber for forging.',
+        objectiveLabel: 'Chop 4 Oak Trees in Starfall Grove',
+        objective: {
+          kind: 'chop_tree',
+          zoneId: 'tutorial_grove',
+          count: 4,
+          targetName: 'Oak Trees'
+        }
+      },
+      {
+        id: 'cook_hearth_meal',
+        journalEntry: 'Walk over to the brick Hearthside Kitchen east of the pond and cook 2 Grilled Perch!',
+        objectiveLabel: 'Cook 2 Grilled Perch at the Brick Kitchen',
+        objective: {
+          kind: 'cook_recipe',
+          count: 2,
+          targetName: 'Cooked Meals'
+        }
+      },
+      {
+        id: 'report_pip',
+        journalEntry: 'Golden, sizzling Grilled Perch—and extra Oak Logs tucked in my pouch! Bring word back to Pip.',
+        objectiveLabel: 'Speak with Pip the Camp Cook',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_tut_pip',
+          buttonLabel: 'Show Pip my Grilled Perch',
+          npcReply:
+            'Golden skin and not a scorched fin—pack those spare fillets for the ruins! Take your leftover Oak Logs north up to Copper Bluff and let Apprentice Bramwell show you how to trade that stick for real forged bronze.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 0,
+      gold: 50,
+      xp: 220,
+      skillXp: { fishing: 60, woodcutting: 60, cooking: 65 },
+      items: [{ templateId: 'grilled_perch', quantity: 2 }],
+      summaryLines: ['Fishing, Woodcutting & Cooking XP Boost', '2× Grilled Perch & 50 Gold', 'North Trail → Copper Bluff Forge']
+    },
+    completionSummary: 'You mastered Fishing, Woodcutting, and Hearthside Cooking in Starfall Grove—with spare oak ready for forging!'
+  },
+
+  quest_tut_04_copper_and_anvil: {
+    id: 'quest_tut_04_copper_and_anvil',
+    order: 904,
+    name: 'Starfall Ch. 4: Bronze & First Weapon',
+    difficulty: 'novice',
+    category: 'skilling',
+    storyLine: 'main',
+    chapterLabel: 'Starfall 4/6',
+    isTutorialQuest: true,
+    nextQuestId: 'quest_tut_05_herbs_and_runes',
+    questPoints: 0,
+    shortSummary:
+      'Borrow Bramwell’s Pickaxe, mine 6 Copper Ore, smelt 2 Bronze Bars, forge and equip your class’s real Bronze Weapon (Bronze Shortsword / Cured Oak Shortbow / Runed Bronze Staff), and inspect the Skills Unlock Guide.',
+    startNpcId: 'npc_tut_smith',
+    startNpcName: 'Apprentice Bramwell',
+    startZoneId: 'tutorial_grove',
+    startLocationHint: 'Starfall Grove • North-East Copper Bluff Terrace',
+    startHint: 'Walk north from the Grove path up onto the stone Copper Bluff terrace and talk to Apprentice Bramwell.',
+    requirements: { completedQuests: ['quest_tut_03_grove_survival'] },
+    onAcceptItems: [{ templateId: 'starfall_practice_pickaxe', quantity: 1, slotIntoToolBelt: true }],
+    acceptDialogue: {
+      greeting:
+        'Pip sent you up with fresh oak timber? Good—because nobody leaves my bluff still swinging a starter stick! Take my pickaxe, pull real Copper Ore out of the rock, and let’s hammer your first true Bronze weapon.',
+      acceptLabel: 'Borrow Bramwell’s Pickaxe & Forge My Weapon',
+      acceptedReply: 'Clipped straight to your belt! Mine 6 Copper Ore from the seams up here—enough to pour proper Bronze Bars at my forge.'
+    },
+    stages: [
+      {
+        id: 'mine_copper',
+        journalEntry: 'Apprentice Bramwell slotted his Practice Pickaxe onto my Tool Belt. Mine 6 Copper Ore from the seams on Copper Bluff.',
+        objectiveLabel: 'Mine 6 Copper Ore on Copper Bluff',
+        objective: {
+          kind: 'mine_ore',
+          zoneId: 'tutorial_grove',
+          count: 6,
+          targetName: 'Copper Ore'
+        }
+      },
+      {
+        id: 'smelt_bronze_bars',
+        journalEntry:
+          'I have raw Copper Ore! Step over to the Starfall Quarry Forge & Anvil and smelt 2 Bronze Bars.',
+        objectiveLabel: 'Smelt 2 Bronze Bars at the Quarry Forge',
+        objective: {
+          kind: 'smith_recipe',
+          recipeId: 'smelt_bronze_bar',
+          count: 2,
+          targetName: 'Bronze Bars'
+        }
+      },
+      {
+        id: 'forge_bronze_weapon',
+        journalEntry:
+          'Time to leave my starter stick behind! At the Starfall Quarry Forge, craft my class’s Bronze Starter Weapon (Bronze Shortsword, Cured Oak Shortbow, or Runed Bronze Staff).',
+        objectiveLabel: 'Forge your Bronze Weapon (Sword, Shortbow, or Staff)',
+        objective: {
+          kind: 'smith_recipe',
+          recipeIds: [
+            'smith_starfall_bronze_sword',
+            'smith_starfall_oak_shortbow',
+            'smith_starfall_bronze_staff'
+          ],
+          count: 1,
+          targetName: 'Bronze Starter Weapon'
+        }
+      },
+      {
+        id: 'equip_bronze_weapon',
+        journalEntry:
+          'My first forged Bronze Weapon is warm off the anvil! Open my Bag (B) and equip it to feel the jump in combat power.',
+        objectiveLabel: 'Open Bag & equip your new Bronze Weapon',
+        objective: {
+          kind: 'equip_item',
+          itemTemplateIds: [
+            'starfall_bronze_sword',
+            'starfall_oak_shortbow',
+            'starfall_bronze_staff'
+          ],
+          targetName: 'Bronze Starter Weapon'
+        }
+      },
+      {
+        id: 'inspect_skills_guide',
+        journalEntry:
+          'Bramwell suggested checking the Skills menu to see what armor sets, tools, and alloys unlock as my skills climb—open Skills and tap any skill card.',
+        objectiveLabel: 'Open Skills & tap any skill’s Unlock Guide',
+        objective: {
+          kind: 'open_skill_guide',
+          targetName: 'Skills Unlock Guide'
+        }
+      },
+      {
+        id: 'report_bramwell',
+        journalEntry: 'My newly forged Bronze Weapon feels incredible in hand! Let me show Apprentice Bramwell.',
+        objectiveLabel: 'Show your new Bronze Weapon to Bramwell',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_tut_smith',
+          buttonLabel: 'Show Bramwell my forged Bronze Weapon',
+          npcReply:
+            'Look at the balance on that piece—Master Orin back in Valenhold would grin ear to ear! Take this Starfall Bronze Ring I hammered this morning (and feel free to hammer a Bronze Pioneer Helm or Brigandine before heading east to Mystic Talia!).'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 0,
+      gold: 60,
+      xp: 280,
+      skillXp: { mining: 90, smithing: 120 },
+      items: [{ templateId: 'starfall_bronze_ring', quantity: 1 }],
+      summaryLines: ['Your Own Forged Bronze Weapon Equipped!', 'Starfall Bronze Ring (+2 DEF, +14 HP, +2% Crit)', 'Mining & Smithing Lv.2+ (Unlocks Bronze Pioneer Armor!) + 60 Gold']
+    },
+    completionSummary: 'You mined Copper Ore, smelted Bronze Bars, forged and equipped your first real Bronze Weapon, and earned Bramwell’s Bronze Ring!'
+  },
+
+  quest_tut_05_herbs_and_runes: {
+    id: 'quest_tut_05_herbs_and_runes',
+    order: 905,
+    name: 'Starfall Ch. 5: Potions, Runes & Ruins',
+    difficulty: 'novice',
+    category: 'skilling',
+    storyLine: 'main',
+    chapterLabel: 'Starfall 5/6',
+    isTutorialQuest: true,
+    nextQuestId: 'quest_tut_06_harbor_trial',
+    questPoints: 0,
+    shortSummary:
+      'Forage 3 Sunleaf Herbs, brew an Elixir of Might, harvest 3 Rune Essence, attune Waystone Runes, and test your newly forged Bronze weapon against 6 northern ruin creatures.',
+    startNpcId: 'npc_tut_mystic',
+    startNpcName: 'Mystic Talia',
+    startZoneId: 'tutorial_ruins',
+    startLocationHint: 'Starfall Ruin Glade • Alchemy & Runic Sanctuary',
+    startHint: 'Cross east from Starfall Grove into Starfall Ruin Glade and speak with Mystic Talia by her cauldron.',
+    requirements: { completedQuests: ['quest_tut_04_copper_and_anvil'] },
+    acceptDialogue: {
+      greeting:
+        'Ah—fresh forged bronze humming at your hip! Steel carries half a fight; the other half lives in steeped herbs and steady runes. Care to try both before putting that new weapon to work in the northern arches?',
+      acceptLabel: 'Learn Herblore & Runecrafting',
+      acceptedReply:
+        'Start by gathering 3 golden Sunleaf Herbs blooming around the stones here—no tool needed, just steady fingers.'
+    },
+    stages: [
+      {
+        id: 'forage_sunleaf',
+        journalEntry: 'Mystic Talia asked me to forage 3 Sunleaf Herbs from the blooming patches in Starfall Ruin Glade.',
+        objectiveLabel: 'Forage 3 Sunleaf Herbs in Ruin Glade',
+        objective: {
+          kind: 'gather_herb',
+          zoneId: 'tutorial_ruins',
+          count: 3,
+          targetName: 'Sunleaf Herbs'
+        }
+      },
+      {
+        id: 'brew_first_elixir',
+        journalEntry: 'Step up to Talia’s Alchemy Cauldron and brew an Elixir of Might from my Sunleaf Herbs!',
+        objectiveLabel: 'Brew an Elixir at Talia’s Cauldron',
+        objective: {
+          kind: 'brew_elixir',
+          count: 1,
+          targetName: 'Brewed Elixir'
+        }
+      },
+      {
+        id: 'harvest_essence',
+        journalEntry: 'Now chip 3 Rune Essence from the glowing Starfall Rune Monoliths south of the altar.',
+        objectiveLabel: 'Gather 3 Rune Essence from Starfall Monoliths',
+        objective: {
+          kind: 'gather_essence',
+          zoneId: 'tutorial_ruins',
+          count: 3,
+          targetName: 'Rune Essence'
+        }
+      },
+      {
+        id: 'craft_first_rune',
+        journalEntry: 'Bring my Rune Essence to the Starfall Runic Altar and attune Waystone Runes!',
+        objectiveLabel: 'Attune Runes at the Starfall Runic Altar',
+        objective: {
+          kind: 'craft_rune',
+          count: 1,
+          targetName: 'Attuned Runes'
+        }
+      },
+      {
+        id: 'clear_ruin_glade',
+        journalEntry:
+          'Time to feel the jump from my forged Bronze Weapon + Elixir! Head north into the mossy ruin arches and defeat 6 Starfall Beetles or Moss Wisps.',
+        objectiveLabel: 'Defeat 6 Starfall Beetles or Moss Wisps',
+        objective: {
+          kind: 'kill_monster',
+          zoneId: 'tutorial_ruins',
+          count: 6,
+          targetName: 'Ruin Glade Foes'
+        }
+      },
+      {
+        id: 'report_talia',
+        journalEntry: 'My Bronze weapon and Elixir tore right through the northern ruins! Return to Mystic Talia.',
+        objectiveLabel: 'Speak with Mystic Talia',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_tut_mystic',
+          buttonLabel: 'Report the northern ruins cleared',
+          npcReply:
+            'Hear how quiet the stones fell? Every pillar of survival now answers to your hands. Take these Mana Potions and follow the east trail to Starfall Harbor—Harbormaster Voss has one last test waiting by the pier.'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 0,
+      gold: 65,
+      xp: 310,
+      skillXp: { herblore: 75, runecrafting: 75 },
+      items: [{ templateId: 'mana_potion', quantity: 2 }],
+      summaryLines: ['Herblore & Runecrafting XP Boost', '2× Mana Potion, 65 Gold & 310 Hero XP', 'Road East → Starfall Harbor']
+    },
+    completionSummary: 'You mastered Herblore, Runecrafting, and proved your forged Bronze weapon in Starfall Ruin Glade!'
+  },
+
+  quest_tut_06_harbor_trial: {
+    id: 'quest_tut_06_harbor_trial',
+    order: 906,
+    name: 'Starfall Ch. 6: Charting for Valenhold',
+    difficulty: 'novice',
+    category: 'combat',
+    storyLine: 'main',
+    chapterLabel: 'Starfall 6/6',
+    isTutorialQuest: true,
+    questPoints: 0,
+    shortSummary:
+      'Chart Valenhold on your World Map, defeat King Pinch up in Pinch Cove with your forged Bronze weapon, and earn your Valenhold Sailboat Charter!',
+    startNpcId: 'npc_tut_harbormaster',
+    startNpcName: 'Harbormaster Voss',
+    startZoneId: 'tutorial_harbor',
+    startLocationHint: 'Starfall Harbor • East Pier Square',
+    startHint: 'Head east from Starfall Ruin Glade into Starfall Harbor and talk to Harbormaster Voss by the pier.',
+    requirements: { completedQuests: ['quest_tut_05_herbs_and_runes'] },
+    acceptDialogue: {
+      greeting:
+        'Look at that fresh bronze gear catching the sea glare! The Valenhold ferry is rigged and straining at her lines—chart the crossing on your map, settle my old score with King Pinch up in Pinch Cove, and you’re bound for the mainland.',
+      acceptLabel: 'Accept the Harbor Trial',
+      acceptedReply:
+        'Check your World Map (M) so you know the strait to Valenhold Haven, then march north to Pinch Cove and show King Pinch what forged bronze feels like!'
+    },
+    stages: [
+      {
+        id: 'chart_world_map',
+        journalEntry: 'Harbormaster Voss wants me to open the World Map (M) and chart our crossing to Valenhold Haven.',
+        objectiveLabel: 'Open the World Map (M) to inspect Valenhold',
+        objective: {
+          kind: 'open_world_map',
+          targetName: 'World Map Charted'
+        }
+      },
+      {
+        id: 'defeat_king_pinch',
+        journalEntry:
+          'Time for my graduation fight! March north into Pinch Cove and defeat King Pinch (Lv.4 Mini-Boss) with my Bronze weapon — Step clear of his red Tidal Claw Slam ring and eat Grilled Perch if HP dips!',
+        objectiveLabel: 'Defeat King Pinch in Pinch Cove (North Beach)',
+        objective: {
+          kind: 'kill_monster',
+          monsterTemplateId: 'tutorial_crab_boss',
+          zoneId: 'tutorial_harbor',
+          count: 1,
+          targetName: 'King Pinch'
+        }
+      },
+      {
+        id: 'stamp_passage_charter',
+        journalEntry: 'King Pinch is defeated! Return to Harbormaster Voss to stamp my Passage Charter and unlock the Valenhold Sailboat!',
+        objectiveLabel: 'Speak with Harbormaster Voss to unlock the Sailboat',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_tut_harbormaster',
+          buttonLabel: 'Claim my Valenhold Passage Charter',
+          npcReply:
+            'BY THE TIDES, YOU CRACKED HIS SHELL CLEAN! Keep your forged Bronze weapon, ring, gloves, and cloak—my crew will rack the island practice tools for the next castaway. Step aboard the Valenhold Sailboat whenever you’re ready!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 0,
+      gold: 140,
+      xp: 380,
+      items: [
+        { templateId: 'starlight_stone', quantity: 2 },
+        { templateId: 'health_potion', quantity: 3 }
+      ],
+      summaryLines: ['Unlocks Valenhold Sailboat on the East Pier', '2× Starlight Stone & 3× Health Potion', '140 Gold & 380 Hero XP']
+    },
+    completionSummary: 'You conquered King Pinch with your own forged Bronze weapon and earned full Passage to Valenhold Haven!'
+  },
+
+  // ==================== OPTIONAL VALENHOLD LANDMARKS SIDE QUEST ====================
+  quest_valenhold_grand_tour: {
+    id: 'quest_valenhold_grand_tour',
+    order: 0.25,
+    name: 'Valenhold Landmarks Tour',
+    difficulty: 'novice',
+    category: 'exploration',
+    storyLine: 'side',
+    questPoints: 1,
+    shortSummary:
+      'Optional guided welcome around Valenhold’s four landmarks: the Pet Sanctuary, Royal Bank, Orin’s Forge, and the Grand Library.',
+    startNpcId: 'npc_pq',
+    startNpcName: 'Lyra the Gatekeeper',
+    startZoneId: 'valenhold',
+    startLocationHint: 'Valenhold Haven • North-Central Plaza',
+    startHint: 'Speak with Lyra the Gatekeeper in Valenhold Plaza if you want a rewarding tour of the town’s services.',
+    requirements: {},
+    acceptDialogue: {
+      greeting:
+        'Fresh off the Starfall ferry! Yes, Elder Lyra on Starfall Isle is my grandmother—small world, huh? Want a quick optional tour of Valenhold’s Pet Sanctuary, Royal Bank, Forge, and Library for some extra gold and Starlight Stones?',
+      acceptLabel: 'Sure, show me around Valenhold!',
+      acceptedReply:
+        'Awesome! Start at the south-west corner of town and say hello to Keeper Willow inside the Pet Sanctuary.'
+    },
+    stages: [
+      {
+        id: 'meet_willow',
+        journalEntry: 'Lyra suggested visiting Keeper Willow inside the Pet Sanctuary in south-west Valenhold.',
+        objectiveLabel: 'Visit Keeper Willow (Pet Sanctuary, SW Valenhold)',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_pet_keeper',
+          buttonLabel: '[Welcome Tour] Say hello to Keeper Willow',
+          npcReply:
+            'Welcome to Valenhold, friend! Whenever you earn pets or mounts on your adventures, stop by my sanctuary—next, head north to the Royal Bank and meet Vaultkeeper Cedric!'
+        }
+      },
+      {
+        id: 'meet_cedric',
+        journalEntry: 'Keeper Willow showed me the Pet Sanctuary! Next, meet Vaultkeeper Cedric inside the Royal Bank on the west side of town.',
+        objectiveLabel: 'Visit Vaultkeeper Cedric (Royal Bank, West Valenhold)',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_banker',
+          buttonLabel: '[Welcome Tour] Meet Vaultkeeper Cedric',
+          npcReply:
+            'Your 60-slot vault is always open and monster-proof! Use "Deposit Resources" after long skilling trips—now head north-east to Orin’s Forge!'
+        }
+      },
+      {
+        id: 'meet_orin',
+        journalEntry: 'Vaultkeeper Cedric unlocked my Royal Vault! Next, drop by Orin the Forgemaster inside Orin’s Forge.',
+        objectiveLabel: 'Visit Orin the Forgemaster (Forge, North Valenhold)',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_blacksmith',
+          buttonLabel: '[Welcome Tour] Meet Orin the Forgemaster',
+          npcReply:
+            'BWAHAHA! Good to have another fresh hammer in Valenhold! Bring Starlight Stones anytime you want to temper gear to +10—last stop on your tour is Archivist Aldous in the Grand Library!'
+        }
+      },
+      {
+        id: 'meet_aldous',
+        journalEntry: 'Orin showed me his forge! One last landmark: visit Archivist Aldous inside the Grand Library south of the square.',
+        objectiveLabel: 'Visit Archivist Aldous (Grand Library, South Valenhold)',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_librarian',
+          buttonLabel: '[Welcome Tour] Meet Archivist Aldous',
+          npcReply:
+            'Ah, a curious mind! Every monster you slay fills in our Bestiary Codex—hit 100 kills to reveal every drop rate and weakness. Head back to Lyra in the plaza for your welcome gift!'
+        }
+      },
+      {
+        id: 'report_lyra_tour',
+        journalEntry: 'I met Willow, Cedric, Orin, and Aldous across Valenhold! Return to Lyra the Gatekeeper for my welcome gift.',
+        objectiveLabel: 'Return to Lyra the Gatekeeper (Valenhold Plaza)',
+        objective: {
+          kind: 'talk_npc',
+          npcId: 'npc_pq',
+          buttonLabel: 'Finish my Valenhold Welcome Tour',
+          npcReply:
+            'Now you know every corner of Valenhold Haven! Here’s your welcome pouch of gold and Starlight Stones—go make your name across the Heartland!'
+        }
+      }
+    ],
+    rewards: {
+      questPoints: 1,
+      gold: 150,
+      xp: 220,
+      items: [{ templateId: 'starlight_stone', quantity: 2 }],
+      summaryLines: ['1 Quest Point & 220 Hero XP', '2× Starlight Stone & 150 Gold', 'Familiar with all 4 Valenhold Services']
+    },
+    completionSummary: 'You toured Valenhold’s Pet Sanctuary, Royal Bank, Forge, and Grand Library!'
+  }
+};
+
+export interface QuestItemDropRule {
+  questId: string;
+  itemTemplateId: string;
+  zoneIds?: string[];
+  monsterTemplateIds?: string[];
+  maxRequired: number;
+  chance: number;
+}
+
+export const QUEST_ITEM_DROP_RULES: QuestItemDropRule[] = [
+  {
+    questId: 'quest_msq_01_valenhold_call',
+    itemTemplateId: 'quest_meadow_slime_gel',
+    zoneIds: ['meadows'],
+    monsterTemplateIds: ['emerald_slime'],
+    maxRequired: 6,
+    chance: 0.9
+  },
+  {
+    questId: 'quest_msq_04_goblin_front',
+    itemTemplateId: 'quest_stolen_supply_crate',
+    zoneIds: ['goblin_outpost'],
+    maxRequired: 6,
+    chance: 0.85
+  },
+  {
+    questId: 'quest_side_boar_tusk_bounty',
+    itemTemplateId: 'quest_boar_tusk',
+    zoneIds: ['meadows'],
+    monsterTemplateIds: ['wild_boar'],
+    maxRequired: 10,
+    chance: 0.68
+  },
+  {
+    questId: 'quest_briar_hunt',
+    itemTemplateId: 'quest_briar_fang',
+    zoneIds: ['briarwood_thicket'],
+    maxRequired: 4,
+    chance: 0.85
+  },
+  {
+    questId: 'quest_ashen_vanguard',
+    itemTemplateId: 'quest_citadel_sigil',
+    zoneIds: ['ashen_citadel'],
+    maxRequired: 4,
+    chance: 0.85
+  },
+  {
+    questId: 'quest_mirage_relics',
+    itemTemplateId: 'quest_mirage_prism',
+    zoneIds: ['mirage_canyon'],
+    maxRequired: 4,
+    chance: 0.85
+  },
+  {
+    questId: 'quest_glacier_shards',
+    itemTemplateId: 'quest_glacier_shard',
+    zoneIds: ['glacier_ridge'],
+    maxRequired: 4,
+    chance: 0.85
+  },
+  {
+    questId: 'quest_caldera_heart',
+    itemTemplateId: 'quest_caldera_ember_core',
+    zoneIds: ['caldera_core'],
+    maxRequired: 5,
+    chance: 0.85
+  }
+];
+
+export const QUEST_LIST: QuestDefinition[] = Object.values(QUEST_DEFINITIONS).sort((a, b) => a.order - b.order);
+
+export const TOTAL_QUEST_POINTS = QUEST_LIST.reduce((sum, q) => sum + q.questPoints, 0);
+
+/**
+ * Returns the player's current active mainland Main Story chapter, or the next unstarted Main Story chapter in order.
+ */
+export function getNextMainStoryQuest(player: Pick<PlayerState, 'quests'>): QuestDefinition | null {
+  const mainQuests = QUEST_LIST.filter((q) => q.storyLine === 'main' && !q.isTutorialQuest);
+  const active = mainQuests.find((q) => getQuestStatus(player, q.id) === 'in_progress');
+  if (active) return active;
+  return mainQuests.find((q) => getQuestStatus(player, q.id) === 'not_started') ?? null;
+}
+
+/**
+ * Returns the player's current active Starfall Archipelago tutorial chapter, or the next unstarted Starfall chapter.
+ */
+export function getNextTutorialQuest(player: Pick<PlayerState, 'quests'>): QuestDefinition | null {
+  const tutorialQuests = QUEST_LIST.filter((q) => q.isTutorialQuest);
+  const active = tutorialQuests.find((q) => getQuestStatus(player, q.id) === 'in_progress');
+  if (active) return active;
+  return tutorialQuests.find((q) => getQuestStatus(player, q.id) === 'not_started') ?? null;
+}
+
+const SKILL_DISPLAY_NAMES: Record<SkillKey, string> = {
+  melee: 'Melee',
+  magic: 'Magic',
+  distance: 'Distance',
+  defense: 'Defense',
+  fishing: 'Fishing',
+  woodcutting: 'Woodcutting',
+  cooking: 'Cooking',
+  mining: 'Mining',
+  smithing: 'Smithing',
+  slayer: 'Slayer',
+  herblore: 'Herblore',
+  runecrafting: 'Runecrafting'
+};
+
+export function getQuestUnlockLabel(unlockId: QuestUnlockId): string {
+  return QUEST_UNLOCK_METADATA[unlockId]?.label ?? unlockId;
+}
+
+export function getQuestProgress(
+  player: Pick<PlayerState, 'quests'>,
+  questId: string
+): QuestProgressRecord {
+  const rec = player.quests?.[questId];
+  if (!rec) {
+    return { status: 'not_started', stage: 0 };
+  }
+  return rec;
+}
+
+export function getQuestStatus(player: Pick<PlayerState, 'quests'>, questId: string): QuestStatus {
+  return player.quests?.[questId]?.status ?? 'not_started';
+}
+
+export function getPlayerQuestPoints(player: Pick<PlayerState, 'quests'>): {
+  earned: number;
+  total: number;
+  completedCount: number;
+  inProgressCount: number;
+  totalCount: number;
+} {
+  let earned = 0;
+  let completedCount = 0;
+  let inProgressCount = 0;
+  let totalCount = 0;
+  for (const q of QUEST_LIST) {
+    if (q.isTutorialQuest) continue;
+    totalCount += 1;
+    const st = getQuestStatus(player, q.id);
+    if (st === 'completed') {
+      earned += q.questPoints;
+      completedCount += 1;
+    } else if (st === 'in_progress') {
+      inProgressCount += 1;
+    }
+  }
+  return {
+    earned,
+    total: TOTAL_QUEST_POINTS,
+    completedCount,
+    inProgressCount,
+    totalCount
+  };
+}
+
+export function hasQuestUnlock(player: Pick<PlayerState, 'quests'>, unlockId: QuestUnlockId): boolean {
+  const quests = player.quests;
+  if (!quests) return false;
+  for (const [questId, progress] of Object.entries(quests)) {
+    if (progress.status !== 'completed') continue;
+    const def = QUEST_DEFINITIONS[questId];
+    if (def?.rewards.unlocks?.includes(unlockId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getRequiredQuestUnlockForTemplate(templateId: string): QuestUnlockId | null {
+  const tpl = ITEM_TEMPLATES[templateId];
+  if (!tpl) return null;
+  if (tpl.toolKind === 'fishing_pole') return 'fishing_poles';
+  if (tpl.toolKind === 'axe') return 'woodcutting_axes';
+  if (tpl.toolKind === 'pickaxe') return 'mining_picks';
+  return null;
+}
+
+export function checkQuestRequirements(
+  player: Pick<PlayerState, 'level' | 'skills' | 'quests'>,
+  quest: QuestDefinition
+): { met: boolean; checks: Array<{ label: string; met: boolean }> } {
+  const checks: Array<{ label: string; met: boolean }> = [];
+  const req = quest.requirements;
+
+  if (req.minLevel && req.minLevel > 1) {
+    checks.push({
+      label: `Combat Level ${req.minLevel}`,
+      met: player.level >= req.minLevel
+    });
+  }
+  if (req.minQuestPoints && req.minQuestPoints > 0) {
+    const qp = getPlayerQuestPoints(player).earned;
+    checks.push({
+      label: `${req.minQuestPoints} Quest Points`,
+      met: qp >= req.minQuestPoints
+    });
+  }
+  if (req.skills) {
+    for (const [skillKey, minLvl] of Object.entries(req.skills) as Array<[SkillKey, number]>) {
+      const curLvl = player.skills[skillKey]?.level ?? 1;
+      checks.push({
+        label: `${SKILL_DISPLAY_NAMES[skillKey]} Lv.${minLvl}`,
+        met: curLvl >= minLvl
+      });
+    }
+  }
+  if (req.completedQuests) {
+    for (const preId of req.completedQuests) {
+      const preQuest = QUEST_DEFINITIONS[preId];
+      checks.push({
+        label: `Quest: ${preQuest?.name ?? preId}`,
+        met: getQuestStatus(player, preId) === 'completed'
+      });
+    }
+  }
+
+  return {
+    met: checks.every((c) => c.met),
+    checks
+  };
+}
+
+export function getOwnedQuestOrBagItemCount(
+  player: Pick<PlayerState, 'inventory' | 'questItems'>,
+  templateId: string
+): number {
+  const fromBag = player.inventory.reduce(
+    (sum, item) => (item.templateId === templateId ? sum + item.quantity : sum),
+    0
+  );
+  const fromQuest = (player.questItems ?? []).reduce(
+    (sum, item) => (item.templateId === templateId || item.id === templateId ? sum + item.quantity : sum),
+    0
+  );
+  return fromBag + fromQuest;
+}
+
+export function getStageProgressCounts(
+  player: Pick<PlayerState, 'inventory' | 'quests' | 'questItems'>,
+  quest: QuestDefinition,
+  stageIndex: number
+): { current: number; target: number } | null {
+  const stage = quest.stages[stageIndex];
+  if (!stage) return null;
+  const obj = stage.objective;
+  const rec = getQuestProgress(player, quest.id);
+  if (
+    obj.kind === 'kill_monster' ||
+    obj.kind === 'gather_fish' ||
+    obj.kind === 'chop_tree' ||
+    obj.kind === 'cook_recipe' ||
+    obj.kind === 'mine_ore' ||
+    obj.kind === 'smith_recipe' ||
+    obj.kind === 'gather_herb' ||
+    obj.kind === 'brew_elixir' ||
+    obj.kind === 'craft_rune' ||
+    obj.kind === 'upgrade_item' ||
+    obj.kind === 'complete_pq' ||
+    obj.kind === 'attack_dummy' ||
+    obj.kind === 'use_move_ability' ||
+    obj.kind === 'hit_combat_ability' ||
+    obj.kind === 'spend_sp' ||
+    obj.kind === 'spend_ap' ||
+    obj.kind === 'gather_essence'
+  ) {
+    const cur = rec.counters?.[stage.id] ?? 0;
+    return { current: Math.min(obj.count, cur), target: obj.count };
+  }
+  if (obj.kind === 'deliver_item') {
+    const owned = getOwnedQuestOrBagItemCount(player, obj.itemTemplateId);
+    return { current: Math.min(obj.count, owned), target: obj.count };
+  }
+  return null;
+}
+
+export type NpcQuestMarker = 'turnin' | 'available' | 'progress' | null;
+
+export interface NpcQuestMarkerDetail {
+  kind: Exclude<NpcQuestMarker, null>;
+  storyLine: 'main' | 'hunt' | 'side';
+  questId: string;
+}
+
+export function getNpcQuestMarkerDetail(
+  player: Pick<PlayerState, 'classId' | 'level' | 'skills' | 'quests' | 'inventory' | 'questItems'>,
+  npcId: string
+): NpcQuestMarkerDetail | null {
+  let best: { detail: NpcQuestMarkerDetail; priority: number } | null = null;
+  const consider = (kind: Exclude<NpcQuestMarker, null>, quest: QuestDefinition, priority: number): void => {
+    if (!best || priority > best.priority) {
+      const storyLine: 'main' | 'hunt' | 'side' =
+        quest.storyLine === 'main' ? 'main' : quest.isGrindHunt ? 'hunt' : 'side';
+      best = { detail: { kind, storyLine, questId: quest.id }, priority };
+    }
+  };
+
+  for (const quest of QUEST_LIST) {
+    const rec = getQuestProgress(player, quest.id);
+    const isMain = quest.storyLine === 'main';
+    const isHunt = Boolean(quest.isGrindHunt);
+
+    if (rec.status === 'in_progress') {
+      const stage = quest.stages[rec.stage];
+      if (!stage) continue;
+      const obj = stage.objective;
+      if (obj.kind === 'talk_npc' && doesQuestNpcMatch(player, obj.npcId, npcId)) {
+        consider('turnin', quest, isMain ? 100 : isHunt ? 90 : 88);
+      } else if (obj.kind === 'deliver_item' && doesQuestNpcMatch(player, obj.npcId, npcId)) {
+        const owned = getOwnedQuestOrBagItemCount(player, obj.itemTemplateId);
+        if (owned >= obj.count) {
+          consider('turnin', quest, isMain ? 100 : isHunt ? 90 : 88);
+        } else {
+          consider('progress', quest, isMain ? 35 : 20);
+        }
+      } else if (doesQuestNpcMatch(player, quest.startNpcId, npcId)) {
+        consider('progress', quest, isMain ? 30 : 15);
+      }
+    } else if (rec.status === 'not_started' && doesQuestNpcMatch(player, quest.startNpcId, npcId)) {
+      if (checkQuestRequirements(player, quest).met) {
+        consider('available', quest, isMain ? 85 : isHunt ? 65 : 60);
+      }
+    }
+  }
+
+  return best ? (best as { detail: NpcQuestMarkerDetail; priority: number }).detail : null;
+}
+
+export function getNpcQuestMarker(
+  player: Pick<PlayerState, 'classId' | 'level' | 'skills' | 'quests' | 'inventory' | 'questItems'>,
+  npcId: string
+): NpcQuestMarker {
+  return getNpcQuestMarkerDetail(player, npcId)?.kind ?? null;
+}
+
+const STARFALL_MENTOR_NO_SERVICE_IDS = new Set([
+  'npc_tut_captain',
+  'npc_tut_pip',
+  'npc_tut_smith',
+  'npc_finn_boathouse'
+]);
+
+function getNpcServiceButtonLabel(npc: NpcState): string {
+  switch (npc.role) {
+    case 'blacksmith':
+      return 'Open Starlight Forge (+10)';
+    case 'merchant':
+      return 'Browse General Store';
+    case 'skilling_vendor':
+      return 'Browse Outfitter Tools';
+    case 'miner':
+      return 'Browse Quarry Pickaxes & Outfitter';
+    case 'pq_guide':
+      return 'Open Party Quests & Token Shop';
+    case 'healer':
+      return 'Restore Full HP & MP';
+    case 'banker':
+      return 'Open Bank Vault (60 Slots)';
+    case 'slayer_master':
+      return 'Open Slayer Contracts & Rewards';
+    case 'apothecary':
+      return 'Brew Elixirs (Herblore Cauldron)';
+    case 'explorer':
+      return 'Attune Runes (Runic Altar)';
+    case 'exchange_clerk':
+      return 'Open Grand Exchange (Player Market)';
+    case 'job_instructor':
+      return 'View 1st & 2nd Job Paths';
+    case 'stylist':
+      return 'Open Wardrobe & Titles';
+    case 'pet_keeper':
+      return 'Open Pet & Mount Sanctuary';
+    case 'librarian':
+      return 'Open Monster Bestiary & Drop Codex';
+    default:
+      return 'Continue';
+  }
+}
+
+/**
+ * Checks whether interacting with an NPC should open a Quest Dialogue modal
+ * (available quest, active stage turn-in/talk, or quest reminder) before jumping to the NPC's service.
+ */
+export function buildNpcDialogue(
+  player: Pick<PlayerState, 'classId' | 'level' | 'skills' | 'quests' | 'inventory' | 'questItems'> &
+    Partial<Pick<PlayerState, 'name' | 'metNpcIds' | 'tutorial' | 'equipment'>>,
+  npc: NpcState
+): NpcDialoguePayload | null {
+  const choices: NpcDialogueChoice[] = [];
+  let greeting = npc.dialogue;
+  let questBadge: string | undefined;
+  let primaryQuestName: string | undefined;
+  const heroIdentity = {
+    name: player.name ?? 'Adventurer',
+    classId: player.classId,
+    metNpcIds: player.metNpcIds,
+    quests: player.quests,
+    tutorial: player.tutorial,
+    level: player.level,
+    equipment: player.equipment
+  };
+
+  // 1. Active quest stages targeting this NPC (highest priority!)
+  for (const quest of QUEST_LIST) {
+    const rec = getQuestProgress(player, quest.id);
+    if (rec.status !== 'in_progress') continue;
+    const stage = quest.stages[rec.stage];
+    if (!stage) continue;
+    const obj = stage.objective;
+
+    if (obj.kind === 'talk_npc' && doesQuestNpcMatch(player, obj.npcId, npc.id)) {
+      const prefix = quest.isTutorialQuest
+        ? 'Starfall Trial'
+        : quest.storyLine === 'main'
+          ? 'Main Story'
+          : quest.isGrindHunt
+            ? 'Hunt Bounty'
+            : 'Quest Step';
+      const badge = `${prefix} • ${quest.name}`;
+      if (!questBadge) {
+        questBadge = badge;
+        primaryQuestName = quest.name;
+        greeting = `Good to see you, ${heroIdentity.name}! Ready to talk about "${quest.name}"?`;
+      }
+      const conversation = buildQuestStageConversation(
+        heroIdentity,
+        quest,
+        stage,
+        rec.stage >= quest.stages.length - 1
+      );
+      const { continuationConversation, topicContinuations } = getQuestStageContinuation(
+        heroIdentity,
+        quest.id,
+        stage.id,
+        conversation
+      );
+      choices.push({
+        id: `adv_${quest.id}_${stage.id}`,
+        label: obj.buttonLabel,
+        action: 'advance_quest',
+        questId: quest.id,
+        tone: 'turnin',
+        badge,
+        conversation,
+        continuationConversation,
+        topicContinuations
+      });
+    } else if (obj.kind === 'deliver_item' && doesQuestNpcMatch(player, obj.npcId, npc.id)) {
+      const owned = getOwnedQuestOrBagItemCount(player, obj.itemTemplateId);
+      const ready = owned >= obj.count;
+      const prefix = quest.isTutorialQuest
+        ? 'Starfall Turn-In'
+        : quest.storyLine === 'main'
+          ? 'Main Story Turn-In'
+          : 'Quest Turn-In';
+      const badge = `${prefix} • ${quest.name}`;
+      if (!questBadge) {
+        questBadge = badge;
+        primaryQuestName = quest.name;
+        greeting = ready
+          ? `Looks like you've got everything ready for "${quest.name}", ${heroIdentity.name}!`
+          : obj.missingHint;
+      }
+      const conversation = ready
+        ? buildQuestStageConversation(heroIdentity, quest, stage, rec.stage >= quest.stages.length - 1)
+        : undefined;
+      const continuation = conversation
+        ? getQuestStageContinuation(heroIdentity, quest.id, stage.id, conversation)
+        : undefined;
+      choices.push({
+        id: `del_${quest.id}_${stage.id}`,
+        label: obj.buttonLabel,
+        action: 'advance_quest',
+        questId: quest.id,
+        tone: 'turnin',
+        badge,
+        disabled: !ready,
+        hint: ready ? undefined : obj.missingHint,
+        conversation,
+        continuationConversation: continuation?.continuationConversation,
+        topicContinuations: continuation?.topicContinuations
+      });
+    }
+  }
+
+  // 2. Unstarted eligible quests offered by this NPC (skip locked quests so normal NPC services stay 1-tap!)
+  for (const quest of QUEST_LIST) {
+    const rec = getQuestProgress(player, quest.id);
+    if (rec.status !== 'not_started' || !doesQuestNpcMatch(player, quest.startNpcId, npc.id)) continue;
+    const reqCheck = checkQuestRequirements(player, quest);
+    if (!reqCheck.met) continue;
+
+    const prefix = quest.isTutorialQuest
+      ? 'Starfall Trial'
+      : quest.storyLine === 'main'
+        ? 'Main Story'
+        : quest.isGrindHunt
+          ? 'Hunt Bounty'
+          : 'New Quest';
+    const qpSuffix = quest.isTutorialQuest ? '' : ` (${quest.questPoints} QP)`;
+    const badge = `${prefix} • ${quest.name}${qpSuffix}`;
+    if (!questBadge) {
+      questBadge = badge;
+      primaryQuestName = quest.name;
+      greeting = quest.acceptDialogue.greeting;
+    }
+
+    const conversation = buildQuestAcceptConversation(heroIdentity, quest);
+    const { continuationConversation, topicContinuations } = getQuestAcceptContinuation(
+      heroIdentity,
+      quest.id,
+      conversation
+    );
+    choices.push({
+      id: `acc_${quest.id}`,
+      label: quest.acceptDialogue.acceptLabel,
+      action: 'accept_quest',
+      questId: quest.id,
+      tone: 'quest',
+      badge,
+      disabled: false,
+      hint: `Rewards: ${quest.rewards.summaryLines.slice(0, 2).join(' • ')}`,
+      conversation,
+      continuationConversation,
+      topicContinuations
+    });
+  }
+
+  // 3. In-progress quest check-in conversation for quests started by this NPC OR where this NPC already finished an earlier stage
+  for (const quest of QUEST_LIST) {
+    const rec = getQuestProgress(player, quest.id);
+    if (rec.status !== 'in_progress') continue;
+    const isStarter = doesQuestNpcMatch(player, quest.startNpcId, npc.id);
+    const helpedEarlier =
+      !isStarter &&
+      quest.stages.slice(0, rec.stage).some((prev) => {
+        const po = prev.objective;
+        return (po.kind === 'talk_npc' || po.kind === 'deliver_item') && doesQuestNpcMatch(player, po.npcId, npc.id);
+      });
+    if (!isStarter && !helpedEarlier) continue;
+
+    const stage = quest.stages[rec.stage];
+    if (!stage) continue;
+    const obj = stage.objective;
+    // Skip if already listed as a ready turn-in/talk button for this same NPC
+    if (obj.kind === 'talk_npc' && doesQuestNpcMatch(player, obj.npcId, npc.id)) continue;
+    if (obj.kind === 'deliver_item' && doesQuestNpcMatch(player, obj.npcId, npc.id)) {
+      const owned = getOwnedQuestOrBagItemCount(player, obj.itemTemplateId);
+      if (owned >= obj.count) continue;
+    }
+
+    const counts = getStageProgressCounts(player, quest, rec.stage);
+    const progressSuffix = counts ? ` (${counts.current}/${counts.target})` : '';
+    const badge = `${quest.isTutorialQuest ? 'Starfall Trial' : quest.storyLine === 'main' ? 'Main Story' : 'In Progress'} • ${quest.name}`;
+    const mode = isStarter ? 'giver' : 'past_ally';
+    if (!questBadge) {
+      questBadge = badge;
+      primaryQuestName = quest.name;
+      greeting = isStarter
+        ? `How goes "${quest.name}", ${heroIdentity.name}? Next step: ${stage.objectiveLabel}${progressSuffix}.`
+        : `We've wrapped up our part of "${quest.name}", ${heroIdentity.name}—next up for you: ${stage.objectiveLabel}${progressSuffix}.`;
+    }
+    choices.push({
+      id: `prog_${quest.id}`,
+      label: isStarter ? `Ask about ${quest.name}` : `Check in on ${quest.name}`,
+      action: 'chat',
+      questId: quest.id,
+      tone: 'secondary',
+      badge,
+      hint: `${stage.objectiveLabel}${progressSuffix}`,
+      conversation: buildQuestProgressConversation(heroIdentity, quest, stage, progressSuffix, mode)
+    });
+  }
+
+  // Only intercept with dialogue modal when this NPC has a quest interaction (new quest, turn-in, or active reminder)
+  if (choices.length === 0 && !questBadge) {
+    return null;
+  }
+
+  let introBeats = getNpcFirstMeetingBeats(heroIdentity, npc.id);
+  const chatBeats = getNpcCasualChatBeats(heroIdentity, npc.id);
+
+  // If this is a first meeting AND the hero already has a ready active quest step/turn-in OR an
+  // eligible new quest with this NPC, weave the primary quest reply directly into the opening intro
+  // beat so it flows as ONE unbroken conversation (while keeping casual intro replies right below
+  // that feed into topic-aware continuations if the hero chats first!).
+  if (introBeats && introBeats.length > 0) {
+    const readyQuestSteps = choices.filter((ch) => ch.action === 'advance_quest' && !ch.disabled);
+    const availableQuests = choices.filter((ch) => ch.action === 'accept_quest' && !ch.disabled);
+
+    if (readyQuestSteps.length > 0) {
+      const firstBeat = { ...introBeats[0] };
+      const existingReplies = firstBeat.replies ? [...firstBeat.replies] : [];
+      const questReplies = readyQuestSteps.slice(0, 2).map((ch) => ({
+        id: `intro_chain_${ch.id}`,
+        label: ch.label,
+        playerLine: '',
+        npcReaction: '',
+        followUpChoiceId: ch.id,
+        tone: 'turnin' as const,
+        badge: ch.badge?.startsWith('Starfall')
+          ? 'Starfall Trial'
+          : ch.badge?.startsWith('Main Story')
+            ? 'Main Story'
+            : 'Quest'
+      }));
+      // Keep up to 1–2 warm intro replies beneath so the reply stack fits cleanly on phone screens
+      const maxCasualReplies = Math.max(1, 3 - questReplies.length);
+      firstBeat.replies = [...questReplies, ...existingReplies.slice(0, maxCasualReplies)];
+      introBeats = [firstBeat, ...introBeats.slice(1)];
+    } else if (availableQuests.length > 0) {
+      const primaryOffer = availableQuests[0];
+      const firstBeat = { ...introBeats[0] };
+      const existingReplies = firstBeat.replies ? [...firstBeat.replies] : [];
+      const offerReply = {
+        id: `intro_chain_${primaryOffer.id}`,
+        label: primaryOffer.label,
+        playerLine: '',
+        npcReaction: '',
+        followUpChoiceId: primaryOffer.id,
+        tone: 'quest' as const,
+        badge: primaryOffer.badge?.startsWith('Starfall')
+          ? 'Starfall Trial'
+          : primaryOffer.badge?.startsWith('Main Story')
+            ? 'Main Story'
+            : 'New Quest'
+      };
+      firstBeat.replies = [offerReply, ...existingReplies.slice(0, 2)];
+      introBeats = [firstBeat, ...introBeats.slice(1)];
+    }
+  }
+
+  // Offer immediate access to the NPC's normal shop/forge/healer/PQ/job service (skip for dedicated Starfall quest mentors)
+  if (!STARFALL_MENTOR_NO_SERVICE_IDS.has(npc.id)) {
+    choices.push({
+      id: `svc_${npc.id}`,
+      label: getNpcServiceButtonLabel(npc),
+      action: 'open_service',
+      tone: 'primary'
+    });
+  }
+  if (chatBeats && chatBeats.length > 0) {
+    const shortNpcName =
+      npc.name
+        .split('(')[0]
+        .split(/\s+the\s+/i)[0]
+        .replace(
+          /^(Sister|Brother|Vaultkeeper|Clerk|Sir|Dame|Lady|Lord|Archmage|Huntmaster|Slayer\s+Master|Master|Captain|Keeper|Stylist|Librarian|Angler|Woodsman|Forester|Miner|Quartermaster|Blacksmith|Elder|Old|Apprentice|Mystic|Harbormaster|Dockhand|Prospector)\s+/i,
+          ''
+        )
+        .trim()
+        .split(/\s+/)[0] || npc.name;
+    choices.push({
+      id: `chat_${npc.id}`,
+      label: `Chat with ${shortNpcName}`,
+      action: 'chat',
+      tone: 'secondary',
+      conversation: chatBeats
+    });
+  }
+  choices.push({
+    id: 'close',
+    label: 'Maybe later',
+    action: 'close',
+    tone: 'secondary'
+  });
+
+  return {
+    npc,
+    greeting,
+    afterIntroGreeting: getNpcAfterIntroGreeting(heroIdentity, npc.id, primaryQuestName),
+    questBadge,
+    choices,
+    introBeats,
+    chatBeats,
+    isFirstMeeting: Boolean(introBeats && introBeats.length > 0)
+  };
+}
+
+export type QuestWorldEvent =
+  | { kind: 'monster_kill'; monsterTemplateId: string; zoneId: string }
+  | { kind: 'fish_caught'; fishTemplateId: string; zoneId: string }
+  | { kind: 'tree_chopped'; logTemplateId: string; zoneId: string }
+  | { kind: 'recipe_cooked'; recipeId: string; outputTemplateId: string }
+  | { kind: 'ore_mined'; oreTemplateId: string; zoneId: string }
+  | { kind: 'item_smithed'; recipeId: string; outputTemplateId: string }
+  | { kind: 'herb_gathered'; herbTemplateId: string; zoneId: string }
+  | { kind: 'elixir_brewed'; recipeId: string; outputTemplateId: string }
+  | { kind: 'rune_crafted'; recipeId: string; outputTemplateId: string }
+  | { kind: 'zone_entered'; zoneId: string }
+  | { kind: 'item_upgraded'; itemTemplateId: string; newLevel: number }
+  | { kind: 'pq_completed'; pqId: string }
+  | { kind: 'item_equipped'; itemTemplateId: string }
+  | { kind: 'dummy_attacked' }
+  | { kind: 'move_ability_used'; spellId?: string }
+  | { kind: 'combat_ability_hit'; spellId?: string }
+  | { kind: 'sp_spent' }
+  | { kind: 'ap_spent' }
+  | { kind: 'skill_guide_opened' }
+  | { kind: 'world_map_opened' }
+  | { kind: 'essence_gathered'; essenceTemplateId: string; zoneId: string };
+
+/**
+ * Pure event-driven progression hook designed to scale cleanly to 100+ quests:
+ * iterates ONLY over the player's currently `in_progress` quests (`O(active)`).
+ */
+export function applyQuestEvent(
+  player: PlayerState,
+  event: QuestWorldEvent
+): {
+  changed: boolean;
+  toasts: Array<{ text: string; tone: 'info' | 'success' }>;
+} {
+  const quests = player.quests;
+  if (!quests) return { changed: false, toasts: [] };
+
+  let changed = false;
+  const toasts: Array<{ text: string; tone: 'info' | 'success' }> = [];
+
+  for (const [questId, rec] of Object.entries(quests)) {
+    if (rec.status !== 'in_progress') continue;
+    const def = QUEST_DEFINITIONS[questId];
+    if (!def) continue;
+    const stage = def.stages[rec.stage];
+    if (!stage) continue;
+
+    const obj = stage.objective;
+    let matched = false;
+    let targetCount = 1;
+    let targetLabel = '';
+
+    if (event.kind === 'monster_kill' && obj.kind === 'kill_monster') {
+      const monOk = !obj.monsterTemplateId || obj.monsterTemplateId === event.monsterTemplateId;
+      const zoneOk = !obj.zoneId || obj.zoneId === event.zoneId;
+      if (monOk && zoneOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'fish_caught' && obj.kind === 'gather_fish') {
+      const fishOk = !obj.fishTemplateId || obj.fishTemplateId === event.fishTemplateId;
+      const zoneOk = !obj.zoneId || obj.zoneId === event.zoneId;
+      if (fishOk && zoneOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'tree_chopped' && obj.kind === 'chop_tree') {
+      const logOk = !obj.logTemplateId || obj.logTemplateId === event.logTemplateId;
+      const zoneOk = !obj.zoneId || obj.zoneId === event.zoneId;
+      if (logOk && zoneOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'recipe_cooked' && obj.kind === 'cook_recipe') {
+      const recOk = !obj.recipeId || obj.recipeId === event.recipeId;
+      const outOk = !obj.outputTemplateId || obj.outputTemplateId === event.outputTemplateId;
+      if (recOk && outOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'ore_mined' && obj.kind === 'mine_ore') {
+      const oreOk = !obj.oreTemplateId || obj.oreTemplateId === event.oreTemplateId;
+      const zoneOk = !obj.zoneId || obj.zoneId === event.zoneId;
+      if (oreOk && zoneOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'item_smithed' && obj.kind === 'smith_recipe') {
+      const recOk = !obj.recipeId || obj.recipeId === event.recipeId;
+      const anyRecOk = !obj.recipeIds || obj.recipeIds.includes(event.recipeId);
+      const outOk = !obj.outputTemplateId || obj.outputTemplateId === event.outputTemplateId;
+      if (recOk && anyRecOk && outOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'herb_gathered' && obj.kind === 'gather_herb') {
+      const herbOk = !obj.herbTemplateId || obj.herbTemplateId === event.herbTemplateId;
+      const zoneOk = !obj.zoneId || obj.zoneId === event.zoneId;
+      if (herbOk && zoneOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'elixir_brewed' && obj.kind === 'brew_elixir') {
+      const recOk = !obj.recipeId || obj.recipeId === event.recipeId;
+      const outOk = !obj.outputTemplateId || obj.outputTemplateId === event.outputTemplateId;
+      if (recOk && outOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'rune_crafted' && obj.kind === 'craft_rune') {
+      const recOk = !obj.recipeId || obj.recipeId === event.recipeId;
+      const outOk = !obj.outputTemplateId || obj.outputTemplateId === event.outputTemplateId;
+      if (recOk && outOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'zone_entered' && obj.kind === 'visit_zone') {
+      if (obj.zoneId === event.zoneId) {
+        matched = true;
+        targetCount = 1;
+        targetLabel = obj.zoneName;
+      }
+    } else if (event.kind === 'item_upgraded' && obj.kind === 'upgrade_item') {
+      matched = true;
+      targetCount = obj.count;
+      targetLabel = obj.targetName;
+    } else if (event.kind === 'pq_completed' && obj.kind === 'complete_pq') {
+      const pqOk = !obj.pqId || obj.pqId === event.pqId;
+      if (pqOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'item_equipped' && obj.kind === 'equip_item') {
+      const singleOk = !obj.itemTemplateId || obj.itemTemplateId === event.itemTemplateId;
+      const multiOk = !obj.itemTemplateIds || obj.itemTemplateIds.includes(event.itemTemplateId);
+      if (singleOk && multiOk) {
+        matched = true;
+        targetCount = 1;
+        targetLabel = obj.targetName;
+      }
+    } else if (event.kind === 'dummy_attacked' && obj.kind === 'attack_dummy') {
+      matched = true;
+      targetCount = obj.count;
+      targetLabel = obj.targetName;
+    } else if (event.kind === 'move_ability_used' && obj.kind === 'use_move_ability') {
+      matched = true;
+      targetCount = obj.count;
+      targetLabel = obj.targetName;
+    } else if (event.kind === 'combat_ability_hit' && obj.kind === 'hit_combat_ability') {
+      matched = true;
+      targetCount = obj.count;
+      targetLabel = obj.targetName;
+    } else if (event.kind === 'sp_spent' && obj.kind === 'spend_sp') {
+      matched = true;
+      targetCount = obj.count;
+      targetLabel = obj.targetName;
+    } else if (event.kind === 'ap_spent' && obj.kind === 'spend_ap') {
+      matched = true;
+      targetCount = obj.count;
+      targetLabel = obj.targetName;
+    } else if (event.kind === 'skill_guide_opened' && obj.kind === 'open_skill_guide') {
+      matched = true;
+      targetCount = 1;
+      targetLabel = obj.targetName;
+    } else if (event.kind === 'world_map_opened' && obj.kind === 'open_world_map') {
+      matched = true;
+      targetCount = 1;
+      targetLabel = obj.targetName;
+    } else if (event.kind === 'essence_gathered' && obj.kind === 'gather_essence') {
+      const essOk = !obj.essenceTemplateId || obj.essenceTemplateId === event.essenceTemplateId;
+      const zoneOk = !obj.zoneId || obj.zoneId === event.zoneId;
+      if (essOk && zoneOk) {
+        matched = true;
+        targetCount = obj.count;
+        targetLabel = obj.targetName;
+      }
+    }
+
+    if (!matched) continue;
+
+    if (!rec.counters) rec.counters = {};
+    const nextVal = Math.min(targetCount, (rec.counters[stage.id] ?? 0) + 1);
+    rec.counters[stage.id] = nextVal;
+    changed = true;
+
+    if (nextVal >= targetCount && rec.stage + 1 < def.stages.length) {
+      rec.stage += 1;
+      const nextStage = def.stages[rec.stage];
+      toasts.push({
+        text: `Quest Updated (${def.name}): ${nextStage.objectiveLabel}`,
+        tone: 'success'
+      });
+    } else {
+      toasts.push({
+        text: `${def.name}: ${targetLabel} (${nextVal}/${targetCount})`,
+        tone: 'info'
+      });
+    }
+  }
+
+  return { changed, toasts };
+}
