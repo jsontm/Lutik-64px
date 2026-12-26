@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#12100e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Lutik 64px — Sunbrook Hamlet Vertical Slice</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <canvas id="game-canvas" aria-label="Lutik 64px Vertical Slice World"></canvas>
+
+  <!-- TOP-LEFT: LUTIK HERO PORTRAIT, VITALS & AREA BADGE -->
+  <header class="hud-top-left">
+    <div class="hero-card">
+      <div class="portrait-frame">
+        <canvas id="hud-portrait" width="52" height="52"></canvas>
+        <span id="hud-level" class="lvl-pill">Lv.1</span>
+      </div>
+      <div class="vitals-col">
+        <div class="vitals-top-row">
+          <span class="hero-title">Rowan</span>
+          <span class="gold-text">🪙 <strong id="hud-gold">140g</strong></span>
+        </div>
+        <div class="bar-wrap hp-bar">
+          <div id="hp-fill" class="bar-fill" style="width: 100%"></div>
+          <span id="hp-text" class="bar-label">145/145</span>
+        </div>
+        <div class="bar-wrap mp-bar">
+          <div id="mp-fill" class="bar-fill" style="width: 100%"></div>
+          <span id="mp-text" class="bar-label">85/85</span>
+        </div>
+        <div class="bar-wrap xp-bar">
+          <div id="xp-fill" class="bar-fill" style="width: 0%"></div>
+        </div>
+      </div>
+    </div>
+    <div id="area-badge" class="area-badge">Sunbrook Hamlet</div>
+  </header>
+
+  <!-- TOP-RIGHT: TOOLBAR + LIVE CLICKABLE MINIMAP -->
+  <aside class="hud-top-right">
+    <div class="tool-strip">
+      <button id="btn-bag" class="hud-pill pill-gold" title="Inventory & Gear (B)">🎒 Bag</button>
+      <button id="btn-wardrobe" class="hud-pill pill-gold" title="64px Wardrobe Studio (C)">🪞 Style</button>
+      <button id="btn-lighting" class="hud-pill" title="Cycle Time of Day">☀️ Day</button>
+      <button id="btn-zoom" class="hud-pill" title="Cycle Zoom">1.0×</button>
+      <button id="btn-mute" class="hud-pill" title="Toggle Audio">🔊</button>
+      <span id="fps-pill" class="fps-pill">60 FPS</span>
+    </div>
+    <div class="minimap-shell" title="Tap anywhere on the minimap to walk there">
+      <canvas id="minimap-canvas" width="138" height="100"></canvas>
+      <div class="minimap-caption">Tap Map to Travel</div>
+    </div>
+  </aside>
+
+  <!-- BOTTOM-LEFT: MOBILE JOYSTICK + COMPACT LOOT/COMBAT LOG -->
+  <div class="hud-bottom-left">
+    <div id="joystick-wrap" class="joystick-wrap" aria-label="Move Joystick">
+      <div id="joystick-knob" class="joystick-knob"></div>
+    </div>
+    <div id="combat-log" class="combat-log"></div>
+  </div>
+
+  <!-- BOTTOM-CENTER: CONTEXTUAL INTERACTION PILL -->
+  <div id="interact-hint" class="interact-hint hidden"></div>
+
+  <!-- BOTTOM-RIGHT: LUTIK COMBAT & GATHERING ACTION BAR -->
+  <div class="hud-bottom-right">
+    <div class="action-row-top">
+      <button id="btn-heal" class="act-btn act-sm act-heal" title="Quick Heal (Q)">
+        <span class="act-ico">🧪</span>
+        <span id="heal-count" class="act-sub">3</span>
+      </button>
+      <button id="btn-dash" class="act-btn act-sm act-dash" title="Dash / Dodge (Shift)">
+        <span class="act-ico">💨</span>
+        <span class="act-sub">Dash</span>
+      </button>
+      <button id="btn-interact" class="act-btn act-sm act-use" title="Interact / Gather (E)">
+        <span class="act-ico">✋</span>
+        <span class="act-sub">Use</span>
+      </button>
+    </div>
+    <div class="action-row-main">
+      <button id="btn-s1" class="act-btn act-skill" title="Weapon Skill 1 (1)">
+        <span class="act-ico">⚡</span>
+        <span id="s1-label" class="act-sub">Cleave</span>
+      </button>
+      <button id="btn-s2" class="act-btn act-skill" title="Weapon Skill 2 (2)">
+        <span class="act-ico">🌀</span>
+        <span id="s2-label" class="act-sub">Whirl</span>
+      </button>
+      <button id="btn-atk" class="act-btn act-primary" title="Attack (Space)">
+        <span class="act-ico">⚔️</span>
+        <span class="act-sub">Attack</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- CENTERED RPG MODAL: SHOP / COOKING / BAG / TAVERN / BOUNTY -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="rpg-modal" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div>
+          <h2 id="modal-title" class="modal-title">Modal</h2>
+          <div id="modal-subtitle" class="modal-subtitle"></div>
+        </div>
+        <button id="modal-close" class="close-btn" aria-label="Close">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- RIGHT-SIDE SPLIT-VIEW 64PX WARDROBE STUDIO DRAWER -->
+  <section id="wardrobe-drawer" class="wardrobe-drawer" aria-label="64px Wardrobe Studio" aria-hidden="true" inert>
+    <div class="w-head">
+      <div>
+        <div class="w-title">🪞 64px Wardrobe Studio</div>
+        <div class="w-sub">Live split-view preview in Sunbrook</div>
+      </div>
+      <div class="w-head-actions">
+        <button id="btn-preview-spin" class="w-mini" title="Auto-Rotate 8-Way">↻ Spin</button>
+        <button id="btn-preview-walk" class="w-mini" title="Toggle Stride">🚶 Walk</button>
+        <button id="btn-randomize" class="w-mini" title="Randomize Outfit">🎲</button>
+        <button id="wardrobe-close" class="close-btn" aria-label="Close Wardrobe">✕</button>
+      </div>
+    </div>
+    <div class="w-tabs">
+      <button class="wtab active" data-tab="presets">Presets</button>
+      <button class="wtab" data-tab="body">Body &amp; Face</button>
+      <button class="wtab" data-tab="clothes">Clothing</button>
+      <button class="wtab" data-tab="dyes">Dyes &amp; Gear</button>
+    </div>
+    <div id="wardrobe-content" class="w-body"></div>
+  </section>
+
+  <script type="module" src="./src/game64.js"></script>
+</body>
+</html>
