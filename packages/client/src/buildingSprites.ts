@@ -1,6 +1,6 @@
 import type { BuildingKind } from './scenery';
+import { upgradeOutlinedSpriteHD } from './hdPixelPipeline';
 import { fillPixelEllipse, hash2d, makeCanvas, px } from './pixelArt';
-import { upgradeBuildingTo64pxTile } from './upgrade64Helpers';
 
 const O = '#1c140f';
 
@@ -1539,9 +1539,9 @@ export function buildUniqueBuildings(): Map<BuildingKind, HTMLCanvasElement> {
     })
   );
 
-  const upgraded = new Map<BuildingKind, HTMLCanvasElement>();
-  for (const [kind, canvas] of map.entries()) {
-    upgraded.set(kind, upgradeBuildingTo64pxTile(canvas));
+  const hdMap = new Map<BuildingKind, HTMLCanvasElement>();
+  for (const [kind, bCanvas] of map.entries()) {
+    hdMap.set(kind, upgradeOutlinedSpriteHD(bCanvas, O, 0.68));
   }
-  return upgraded;
+  return hdMap;
 }

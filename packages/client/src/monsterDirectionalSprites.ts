@@ -1,6 +1,6 @@
 import type { SpriteView5 } from './directionalFacing';
+import { upgradeOutlinedSpriteHD } from './hdPixelPipeline';
 import { applyPixelOutline, fillPixelEllipse, makeCanvas, px } from './pixelArt';
-import { scale2xPixelArt } from './upgrade64Helpers';
 
 export type MonsterWalkFrame = 0 | 1 | 2 | 3;
 
@@ -1201,8 +1201,9 @@ export function getDirectionalMonsterSprite(
   }
 
   if (canvas.width <= 48) {
-    canvas = scale2xPixelArt(canvas);
+    canvas = upgradeOutlinedSpriteHD(canvas, '#1c140f', 0.78);
   }
+
   lruSet(monsterDirCache, cacheKey, canvas, MAX_MONSTER_DIR_CACHE);
   return canvas;
 }

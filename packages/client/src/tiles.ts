@@ -1,11 +1,9 @@
 import type { TileType } from '@lutik/shared';
-import { applyPixelOutline, fillPixelEllipse, hash2d, makeCanvas, px } from './pixelArt';
+import { upgradeSpriteHD, upgradeTileTo64HD } from './hdPixelPipeline';
+import { fillPixelEllipse, hash2d, makeCanvas, px } from './pixelArt';
 
 /** Shared warm espresso-charcoal ink matching Heroes, NPCs, Cottages, and Fences. */
 const WORLD_OUTLINE = '#1c140f';
-
-/** Native 64x64 tile pixel resolution for Lutik 64px Server 3. */
-export const TILE_ATLAS_SIZE = 64;
 
 export interface EdgeOverlaySet {
   n: HTMLCanvasElement;
@@ -24,49 +22,15 @@ export interface TileAtlas {
   cliffEast: HTMLCanvasElement[];
   waterFrames: HTMLCanvasElement[];
   fountainFrames: HTMLCanvasElement[];
-  treeCanopies: HTMLCanvasElement[]; // 88x112 towering sculpted 64px-scale trees drawn over grass!
+  treeCanopies: HTMLCanvasElement[]; // 44x56 towering sculpted trees drawn over grass!
   grassOverDirt: EdgeOverlaySet;
   grassOverStone: EdgeOverlaySet;
   dirtOverStone: EdgeOverlaySet;
   bankOverWater: EdgeOverlaySet;
 }
 
-function roundedPill(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-  col: string
-): void {
-  const ix = Math.round(x);
-  const iy = Math.round(y);
-  const iw = Math.round(w);
-  const ih = Math.round(h);
-  if (iw <= 0 || ih <= 0) return;
-  const rad = Math.max(0, Math.min(Math.round(r), Math.floor(iw / 2), Math.floor(ih / 2)));
-  ctx.fillStyle = col;
-  if (rad <= 0) {
-    ctx.fillRect(ix, iy, iw, ih);
-    return;
-  }
-  for (let row = 0; row < ih; row++) {
-    let inset = 0;
-    if (row < rad) {
-      const dy = rad - row - 0.5;
-      inset = Math.max(0, Math.round(rad - Math.sqrt(Math.max(0, rad * rad - dy * dy))));
-    } else if (row >= ih - rad) {
-      const dy = row - (ih - rad) + 0.5;
-      inset = Math.max(0, Math.round(rad - Math.sqrt(Math.max(0, rad * rad - dy * dy))));
-    }
-    const rw = iw - inset * 2;
-    if (rw > 0) ctx.fillRect(ix + inset, iy + row, rw, 1);
-  }
-}
-
-/** Delicate 64px meadow grass wisp grounded smoothly on calm storybook turf. */
-function drawGrassTuft64(
+/** Delicate 1px meadow grass wisp (2- or 3-blade) grounded cleanly on calm turf. */
+function drawGrassTuft(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -75,77 +39,132 @@ function drawGrassTuft64(
 ): void {
   const rootCol = '#355c1e';
   const midCol = bright ? '#67a13b' : '#588c31';
-  const tipCol = bright ? '#89c44f' : '#71ad40';
+  const tipCol = bright ? '#85bf4b' : '#6ea83e';
   if (compact) {
-    px(ctx, x, y + 3, rootCol, 4, 1);
-    px(ctx, x, y + 1, midCol, 2, 2);
-    px(ctx, x - 1, y, tipCol, 1, 2);
-    px(ctx, x + 2, y + 1, midCol, 2, 2);
-    px(ctx, x + 3, y - 1, tipCol, 1, 2);
+    px(ctx, x, y + 2, rootCol, 2, 1);
+    px(ctx, x, y + 1, midCol, 1, 1);
+    px(ctx, x - 1, y, tipCol, 1, 1);
+    px(ctx, x + 1, y + 1, midCol, 1, 1);
+    px(ctx, x + 2, y, tipCol, 1, 1);
     return;
   }
-  px(ctx, x, y + 3, rootCol, 6, 1);
-  px(ctx, x - 1, y + 1, '#416e24', 2, 2);
-  px(ctx, x + 1, y + 1, midCol, 2, 2);
-  px(ctx, x + 2, y - 1, tipCol, 2, 3);
-  px(ctx, x + 4, y + 1, midCol, 2, 2);
-  px(ctx, x, y - 1, tipCol, 1, 2);
-  px(ctx, x + 5, y, bright ? '#7cb545' : '#669e38', 1, 2);
+  px(ctx, x, y + 2, rootCol, 3, 1);
+  px(ctx, x - 1, y + 1, '#416e24', 1, 1);
+  px(ctx, x, y + 1, midCol, 1, 1);
+  px(ctx, x + 1, y + 1, tipCol, 1, 1);
+  px(ctx, x + 2, y + 1, midCol, 1, 1);
+  px(ctx, x, y, tipCol, 1, 1);
+  px(ctx, x + 2, y, bright ? '#7cb545' : '#669e38', 1, 1);
 }
 
-function drawMeadowBlossom64(
+/** Subtle tiny ground clover/buttercup blossom embedded in rare grass tiles. */
+function drawMeadowAccentBlossom(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   petal: string,
-  hi: string
+  highlight: string
 ): void {
-  px(ctx, x, y + 3, '#2d4f19', 6, 2);
-  px(ctx, x + 1, y + 1, '#427024', 4, 2);
-  px(ctx, x, y + 1, petal, 3, 2);
-  px(ctx, x + 2, y - 1, petal, 3, 3);
-  px(ctx, x + 3, y, hi, 1, 1);
-  px(ctx, x + 5, y + 1, petal, 2, 2);
+  px(ctx, x, y + 2, '#2d4f19', 4, 1);
+  px(ctx, x + 1, y + 1, '#427024', 2, 1);
+  px(ctx, x, y + 1, petal, 2, 1);
+  px(ctx, x + 1, y, highlight, 1, 1);
+  px(ctx, x + 3, y + 1, petal, 1, 1);
 }
 
 function buildGrassVariants(): HTMLCanvasElement[] {
   const variants: HTMLCanvasElement[] = [];
-  for (let v = 0; v < 8; v++) {
+  // Calm, cohesive storybook meadow turf — broad painterly swells instead of noisy 2x2 static
+  const swells: Array<Array<[number, number, number, number, string]>> = [
+    [
+      [10, 11, 7, 5, '#558733'],
+      [23, 21, 6, 4, '#477329'],
+      [19, 8, 5, 3, '#48752a']
+    ],
+    [
+      [20, 10, 7, 5, '#558733'],
+      [9, 22, 6, 4, '#477329'],
+      [15, 16, 5, 3, '#528230']
+    ],
+    [
+      [12, 20, 7, 5, '#558733'],
+      [22, 10, 6, 4, '#477329'],
+      [7, 9, 4, 3, '#48752a']
+    ],
+    [
+      [18, 18, 7, 5, '#558733'],
+      [9, 10, 6, 4, '#477329'],
+      [24, 24, 4, 3, '#528230']
+    ],
+    [
+      [15, 12, 8, 5, '#548532'],
+      [22, 23, 5, 4, '#477329'],
+      [8, 20, 5, 3, '#48752a']
+    ],
+    [
+      [11, 14, 6, 5, '#558733'],
+      [21, 19, 6, 4, '#477329'],
+      [17, 7, 5, 3, '#528230']
+    ]
+  ];
+
+  const tuftLayouts: Array<Array<[number, number, boolean, boolean]>> = [
+    [
+      [6, 7, true, false],
+      [21, 14, false, true],
+      [12, 23, false, false]
+    ],
+    [
+      [8, 16, false, true],
+      [22, 6, true, false],
+      [16, 25, true, true]
+    ],
+    [
+      [5, 20, true, true],
+      [19, 10, false, false],
+      [25, 23, false, true]
+    ],
+    [
+      [9, 7, false, false],
+      [23, 19, true, false]
+    ],
+    [
+      [6, 10, true, true],
+      [18, 22, false, false],
+      [25, 11, false, true]
+    ],
+    [
+      [8, 8, false, true],
+      [23, 14, true, true]
+    ]
+  ];
+
+  for (let v = 0; v < 6; v++) {
     variants.push(
-      makeCanvas(64, 64, (ctx) => {
-        px(ctx, 0, 0, '#4f802f', 64, 64);
-        // Calm, painterly broad meadow swells kept softly inside tile bounds
-        for (let i = 0; i < 4; i++) {
-          const cx = 14 + (hash2d(v, i, 17) % 36);
-          const cy = 14 + (hash2d(v, i, 29) % 36);
-          const rx = 10 + (hash2d(v, i, 37) % 9);
-          const ry = 6 + (hash2d(v, i, 43) % 5);
-          fillPixelEllipse(ctx, cx, cy, rx, ry, i % 2 === 0 ? '#578b34' : '#47742a');
+      makeCanvas(32, 32, (ctx) => {
+        // Calm sunlit RPG meadow base (harmonizes with Valenhold cottages & hero armor)
+        px(ctx, 0, 0, '#4e7d2e', 32, 32);
+
+        // Soft organic sunlight & shade contours (kept inside tile interior for seamless tiling)
+        for (const [cx, cy, rx, ry, col] of swells[v]) {
+          fillPixelEllipse(ctx, cx, cy, rx, ry, col);
         }
-        // Subtle 1px organic blade flecks (calm, zero static noise)
-        for (let i = 0; i < 10; i++) {
-          const gx = 4 + (hash2d(i, v, 131) % 56);
-          const gy = 4 + (hash2d(i, v, 173) % 56);
-          px(ctx, gx, gy, i % 2 === 0 ? '#5e9438' : '#416c25', 2, 1);
+
+        // Restrained 1px organic blade flecks for subtle tactile grain (never blocky noise)
+        for (let i = 0; i < 6; i++) {
+          const gx = 2 + (hash2d(i, v, 131) % 28);
+          const gy = 2 + (hash2d(i, v, 173) % 28);
+          px(ctx, gx, gy, i % 2 === 0 ? '#5c9137' : '#416b25', 1, 1);
         }
-        // Sparse hand-placed curved grass wisps (varied per tile)
-        const tufts = 2 + (v % 3);
-        for (let t = 0; t < tufts; t++) {
-          const tx = 9 + (hash2d(v, t, 211) % 44);
-          const ty = 10 + (hash2d(v, t, 223) % 44);
-          drawGrassTuft64(ctx, tx, ty, (v + t) % 2 === 0, (v + t) % 3 === 0);
+
+        // Hand-placed delicate 1px grass wisps
+        for (const [tx, ty, bright, compact] of tuftLayouts[v]) {
+          drawGrassTuft(ctx, tx, ty, bright, compact);
         }
-        // Rare tiny buttercup / daisy clover on 2 of 8 variants
-        if (v === 2 || v === 6) {
-          const fx = 16 + (hash2d(v, 9, 251) % 30);
-          const fy = 18 + (hash2d(v, 9, 263) % 28);
-          drawMeadowBlossom64(
-            ctx,
-            fx,
-            fy,
-            v === 2 ? '#f7dc6f' : '#f8d0e4',
-            v === 2 ? '#fffbeb' : '#ffffff'
-          );
+
+        // Rare tiny buttercup accent on only 1 in 6 tiles so meadows stay serene & readable
+        if (v === 5) {
+          drawMeadowAccentBlossom(ctx, 16, 22, '#e8a838', '#fff099');
         }
       })
     );
@@ -155,25 +174,75 @@ function buildGrassVariants(): HTMLCanvasElement[] {
 
 function buildDirtVariants(): HTMLCanvasElement[] {
   const variants: HTMLCanvasElement[] = [];
-  for (let v = 0; v < 6; v++) {
+  // Smooth warm packed-earth medieval village trails — calm backdrop that lets characters & slashes pop
+  const earthContours: Array<Array<[number, number, number, number, string]>> = [
+    [
+      [11, 10, 8, 4, '#956a44'],
+      [22, 22, 7, 4, '#805836'],
+      [16, 17, 6, 3, '#916742']
+    ],
+    [
+      [20, 9, 8, 4, '#956a44'],
+      [10, 21, 8, 4, '#805836'],
+      [18, 25, 5, 3, '#845b38']
+    ],
+    [
+      [13, 19, 8, 4, '#956a44'],
+      [21, 11, 7, 4, '#805836'],
+      [8, 9, 5, 3, '#916742']
+    ],
+    [
+      [17, 13, 8, 4, '#956a44'],
+      [10, 24, 6, 3, '#805836'],
+      [23, 21, 6, 4, '#845b38']
+    ]
+  ];
+
+  const pebbleLayouts: Array<Array<[number, number, number]>> = [
+    [
+      [7, 13, 3],
+      [22, 7, 2],
+      [18, 24, 3]
+    ],
+    [
+      [12, 8, 2],
+      [24, 18, 3],
+      [6, 25, 2]
+    ],
+    [
+      [9, 22, 3],
+      [20, 14, 2]
+    ],
+    [
+      [6, 9, 2],
+      [16, 19, 3],
+      [25, 25, 2]
+    ]
+  ];
+
+  for (let v = 0; v < 4; v++) {
     variants.push(
-      makeCanvas(64, 64, (ctx) => {
-        px(ctx, 0, 0, '#966d46', 64, 64);
-        for (let i = 0; i < 5; i++) {
-          const cx = 12 + (hash2d(v, i, 307) % 40);
-          const cy = 12 + (hash2d(v, i, 311) % 40);
-          const rx = 10 + (hash2d(v, i, 317) % 10);
-          const ry = 5 + (hash2d(v, i, 331) % 6);
-          fillPixelEllipse(ctx, cx, cy, rx, ry, i % 2 === 0 ? '#a67b51' : '#855f3b');
+      makeCanvas(32, 32, (ctx) => {
+        // Warm packed-earth base harmonized with cottage timbering & sandstone plazas
+        px(ctx, 0, 0, '#8c623e', 32, 32);
+
+        // Soft sculpted earth contours (zero 2x2 static)
+        for (const [cx, cy, rx, ry, col] of earthContours[v]) {
+          fillPixelEllipse(ctx, cx, cy, rx, ry, col);
         }
-        // Smooth rounded worn trail pebbles
-        const pebbles = 3 + (v % 3);
-        for (let p = 0; p < pebbles; p++) {
-          const px0 = 8 + (hash2d(v, p, 349) % 46);
-          const py0 = 8 + (hash2d(v, p, 353) % 46);
-          const pw = 4 + (p % 3);
-          roundedPill(ctx, px0, py0, pw, 3, 1, '#704d2e');
-          px(ctx, px0 + 1, py0, '#c49b70', Math.max(1, pw - 2), 1);
+
+        // Subtle sunlit packed-soil wisps & gentle trail depressions
+        for (let i = 0; i < 6; i++) {
+          const sx = 2 + (hash2d(i, v, 263) % 26);
+          const sy = 2 + (hash2d(i, v, 293) % 28);
+          px(ctx, sx, sy, i % 3 === 0 ? '#a3774f' : '#785131', i % 2 === 0 ? 2 : 1, 1);
+        }
+
+        // Crisp 1px hand-sculpted trail pebbles
+        for (const [px0, py0, pw] of pebbleLayouts[v]) {
+          px(ctx, px0, py0 + 2, '#5c3b22', pw, 1);
+          px(ctx, px0, py0, '#a67b54', pw, 2);
+          px(ctx, px0, py0, '#c4996e', Math.max(1, pw - 1), 1);
         }
       })
     );
@@ -182,55 +251,103 @@ function buildDirtVariants(): HTMLCanvasElement[] {
 }
 
 function buildStoneVariants(): HTMLCanvasElement[] {
-  // Warm sunlit Valenhold medieval ashlar flagstones (broad sculpted limestone slabs, soft mortar so heroes & shops pop!)
   const variants: HTMLCanvasElement[] = [];
-  const fills = ['#bcb3a3', '#b4ab9b', '#c2b9a9', '#aca394', '#b8afa0'];
-  const his   = ['#d7d0c2', '#cfc8b9', '#ded7ca', '#c7c0b2', '#d3ccbe'];
-  const shs   = ['#9a9182', '#92897a', '#a19889', '#8a8273', '#968d7f'];
 
-  for (let v = 0; v < 6; v++) {
+  // 4 genuinely distinct interlocking Valenhold sandstone-slate flagstone layouts
+  // All outer seams respect tile edges so adjacent tiles flow naturally without repetitive stripes!
+  const layouts: Array<Array<[number, number, number, number, number]>> = [
+    // Variant 0: Classic staggered medieval ashlar flagstones
+    [
+      [1, 1, 14, 10, 0],
+      [16, 1, 15, 10, 1],
+      [1, 12, 9, 9, 2],
+      [11, 12, 13, 9, 0],
+      [25, 12, 6, 9, 3],
+      [1, 22, 16, 9, 1],
+      [18, 22, 13, 9, 2]
+    ],
+    // Variant 1: Broad courtyard slab flanked by smaller weathered cobbles
+    [
+      [1, 1, 18, 12, 0],
+      [20, 1, 11, 6, 2],
+      [20, 8, 11, 11, 1],
+      [1, 14, 10, 8, 3],
+      [12, 14, 7, 8, 2],
+      [1, 23, 14, 8, 1],
+      [16, 20, 15, 11, 0]
+    ],
+    // Variant 2: Offset tavern-square pavers with narrow keystones
+    [
+      [1, 1, 11, 9, 1],
+      [13, 1, 11, 9, 0],
+      [25, 1, 6, 9, 2],
+      [1, 11, 16, 10, 2],
+      [18, 11, 13, 10, 3],
+      [1, 22, 10, 9, 0],
+      [12, 22, 19, 9, 1]
+    ],
+    // Variant 3: Wide plaza flagstone + stepped corner stones
+    [
+      [1, 1, 13, 11, 2],
+      [15, 1, 16, 8, 0],
+      [15, 10, 9, 11, 1],
+      [25, 10, 6, 11, 3],
+      [1, 13, 13, 8, 0],
+      [1, 22, 18, 9, 1],
+      [20, 22, 11, 9, 2]
+    ]
+  ];
+
+  const stoneTones = ['#787166', '#70695e', '#80796d', '#696258'];
+
+  for (let v = 0; v < 4; v++) {
     variants.push(
-      makeCanvas(64, 64, (ctx) => {
-        px(ctx, 0, 0, '#7c7467', 64, 64); // soft warm limestone mortar
-        const rowH = 32;
-        for (let r = 0; r < 2; r++) {
-          const y = r * rowH + 1;
-          const h = rowH - 2;
-          const slabWidths =
-            r === 0
-              ? [30 + (v % 3) * 2, 34 - (v % 3) * 2]
-              : [20 + ((v + 1) % 3) * 3, 24, 20 - ((v + 1) % 3) * 3];
-          let x = r === 1 ? -10 + (v % 2) * 4 : 1;
-          for (let idx = 0; idx < slabWidths.length + 1; idx++) {
-            const sw = slabWidths[idx % slabWidths.length];
-            const w = sw - 2;
-            const pick = hash2d(v, r * 13 + idx, 409) % fills.length;
-            const paintStone = (sx: number) => {
-              roundedPill(ctx, sx, y, w, h, 3, fills[pick]);
-              // Soft sunlit top-left bevel & bottom-right stone shade
-              px(ctx, sx + 3, y + 1, his[pick], Math.max(2, w - 6), 2);
-              px(ctx, sx + 1, y + 3, his[pick], 1, Math.max(2, h - 6));
-              px(ctx, sx + 2, y + h - 2, shs[pick], Math.max(2, w - 4), 2);
-              px(ctx, sx + w - 2, y + 3, shs[pick], 1, Math.max(2, h - 5));
-              // Subtle weathered limestone micro-grain
-              if ((v + r + idx) % 2 === 0 && w >= 18) {
-                px(ctx, sx + 6 + ((v * 3 + idx * 5) % 8), y + 9 + (r * 4), shs[pick], 3, 1);
-                px(ctx, sx + w - 10, y + h - 9, his[pick], 2, 1);
-              }
-            };
-            paintStone(x);
-            if (x < 0) paintStone(x + 64);
-            if (x + w > 64) paintStone(x - 64);
-            x += sw;
-            if (x >= 65) break;
+      makeCanvas(32, 32, (ctx) => {
+        // Warm recessed sandstone-earth mortar matching cottage foundations
+        px(ctx, 0, 0, '#4a433b', 32, 32);
+
+        const stones = layouts[v];
+        for (let i = 0; i < stones.length; i++) {
+          const [sx, sy, sw, sh, toneIdx] = stones[i];
+          const fill = stoneTones[(toneIdx + v) % stoneTones.length];
+
+          // Chamfered flagstone body
+          px(ctx, sx + 1, sy, fill, sw - 2, sh);
+          px(ctx, sx, sy + 1, fill, sw, sh - 2);
+
+          // Soft warm sunlit top-left bevel
+          px(ctx, sx + 1, sy, '#948c80', Math.max(1, sw - 3), 1);
+          px(ctx, sx, sy + 1, '#877f74', 1, Math.max(1, sh - 3));
+
+          // Grounded warm lower-right edge shade
+          px(ctx, sx + 1, sy + sh - 1, '#585148', Math.max(1, sw - 2), 1);
+          px(ctx, sx + sw - 1, sy + 1, '#585148', 1, Math.max(1, sh - 2));
+
+          // Occasional subtle 1px wear speck or pitted chip on broad flagstones
+          if (sw >= 12 && sh >= 8 && (i + v) % 3 === 0) {
+            const wx = sx + 3 + (hash2d(i, v, 431) % Math.max(2, sw - 6));
+            const wy = sy + 2 + (hash2d(i, v, 463) % Math.max(2, sh - 4));
+            px(ctx, wx, wy, '#625b52', 2, 1);
+            px(ctx, wx, wy + 1, '#898176', 1, 1);
           }
         }
-        // Subtle moss sprig nestled in a flagstone seam on 2 variants
-        if (v === 1 || v === 4) {
-          const mx = 16 + (v * 9) % 30;
-          const my = 31;
-          px(ctx, mx, my, '#53823d', 6, 2);
-          px(ctx, mx + 1, my, '#74a854', 3, 1);
+
+        // Subtle weathering hairline crack on variant 2
+        if (v === 2) {
+          px(ctx, 7, 14, '#524b43', 2, 1);
+          px(ctx, 9, 15, '#524b43', 1, 2);
+          px(ctx, 10, 17, '#524b43', 2, 1);
+        }
+
+        // Restrained mortar moss sprigs tucked into seams on variants 1 & 3
+        if (v === 1) {
+          px(ctx, 19, 13, '#436e26', 2, 2);
+          px(ctx, 19, 13, '#679c3a', 1, 1);
+          px(ctx, 11, 22, '#3c6322', 2, 1);
+        } else if (v === 3) {
+          px(ctx, 14, 9, '#436e26', 2, 2);
+          px(ctx, 15, 9, '#679c3a', 1, 1);
+          px(ctx, 19, 21, '#3c6322', 2, 1);
         }
       })
     );
@@ -240,29 +357,28 @@ function buildStoneVariants(): HTMLCanvasElement[] {
 
 function buildWaterFrames(): HTMLCanvasElement[] {
   const frames: HTMLCanvasElement[] = [];
-  for (let f = 0; f < 4; f++) {
+  for (let f = 0; f < 3; f++) {
     frames.push(
-      makeCanvas(64, 64, (ctx) => {
-        px(ctx, 0, 0, '#267da8', 64, 64);
-        // Deep flowing sapphire-turquoise current bands
-        for (let y = 0; y < 64; y += 16) {
-          const shift = (f * 7 + y) % 64;
-          fillPixelEllipse(ctx, (shift + 16) % 64, y + 6, 16, 4, '#1e6b94');
-          fillPixelEllipse(ctx, (shift + 48) % 64, y + 12, 14, 3, '#3393bd');
+      makeCanvas(32, 32, (ctx) => {
+        px(ctx, 0, 0, '#245b82', 32, 32);
+        // Smooth undulating depth bands (no blocky checkerboard)
+        for (let y = 0; y < 32; y += 4) {
+          const bandShift = (f * 3 + Math.floor(y / 4) * 5) % 16;
+          px(ctx, (bandShift + 2) % 24, y, '#2c6c99', 8, 2);
+          px(ctx, (bandShift + 14) % 24, y + 2, '#1e4e70', 7, 1);
         }
-        // Crisp animated sunlit water ripples
-        const crests: Array<[number, number]> = [
-          [10, 12],
-          [38, 24],
-          [16, 42],
-          [46, 54]
+        // Animated shimmering water crests
+        const shift = f * 3;
+        const ripples: Array<[number, number, number]> = [
+          [(4 + shift) % 23, 6, 7],
+          [(18 - shift + 23) % 23, 15, 8],
+          [(9 + shift) % 23, 25, 6]
         ];
-        crests.forEach(([cx0, cy0], i) => {
-          const wx = (cx0 + f * 6 + i * 3) % 52;
-          const wy = cy0 + ((f + i) % 2);
-          px(ctx, wx, wy, '#7dd3fc', 10, 2);
-          px(ctx, wx + 2, wy, '#e0f2fe', 5, 1);
-        });
+        for (const [rx, ry, rw] of ripples) {
+          px(ctx, rx, ry + 1, '#1b4766', rw, 1);
+          px(ctx, rx, ry, '#56a3d4', rw, 1);
+          px(ctx, rx + 2, ry, '#b3ecff', Math.max(2, rw - 4), 1);
+        }
       })
     );
   }
@@ -270,55 +386,70 @@ function buildWaterFrames(): HTMLCanvasElement[] {
 }
 
 function buildBridgeVariants(): HTMLCanvasElement[] {
-  return [0, 1].map((v) =>
-    makeCanvas(64, 64, (ctx) => {
-      px(ctx, 0, 0, '#2b1a0e', 64, 64);
-      for (let x = 0; x < 64; x += 10) {
-        const shade = (x / 10 + v) % 2 === 0 ? '#8c5a32' : '#7f502b';
-        px(ctx, x + 1, 2, shade, 8, 60);
-        px(ctx, x + 2, 2, '#ad7446', 6, 3);
-        px(ctx, x + 1, 58, '#5c381c', 8, 4);
-        // Iron bolt heads
-        px(ctx, x + 4, 8, '#334155', 2, 2);
-        px(ctx, x + 4, 54, '#334155', 2, 2);
-      }
-      // Top & bottom oak curb beams
-      px(ctx, 0, 0, '#422512', 64, 5);
-      px(ctx, 0, 1, '#ba814f', 64, 2);
-      px(ctx, 0, 59, '#422512', 64, 5);
-      px(ctx, 0, 60, '#99643a', 64, 2);
-    })
-  );
+  const variants: HTMLCanvasElement[] = [];
+  for (let v = 0; v < 2; v++) {
+    variants.push(
+      makeCanvas(32, 32, (ctx) => {
+        // Warm weathered oak timber deck planks (seamless vertically & horizontally across multi-tile bridges/piers!)
+        px(ctx, 0, 0, '#6e4523', 32, 32);
+        for (let x = 0; x < 32; x += 6) {
+          const w = Math.min(5, 32 - x);
+          const tone = (Math.floor(x / 6) + v) % 3;
+          const fill = tone === 0 ? '#8c5a30' : tone === 1 ? '#805029' : '#966337';
+          px(ctx, x, 0, fill, w, 32);
+          // Warm sunlit plank edge & subtle weathered wood grain
+          px(ctx, x, 0, '#b57e4c', 1, 32);
+          px(ctx, x + w - 1, 0, '#59361a', 1, 32);
+          const knotY = ((x * 7 + v * 11) % 20) + 4;
+          px(ctx, x + 2, knotY, '#663d1d', 1, 5);
+          // Forged iron deck nails near cross-stringers
+          px(ctx, x + 1, 4, '#2b221b', 1, 1);
+          px(ctx, x + 3, 4, '#8c857d', 1, 1);
+          px(ctx, x + 1, 27, '#2b221b', 1, 1);
+          px(ctx, x + 3, 27, '#8c857d', 1, 1);
+        }
+        // Subtle recessed timber cross-beam shadow bands (no harsh black cut line!)
+        px(ctx, 0, 2, 'rgba(38, 22, 10, 0.28)', 32, 1);
+        px(ctx, 0, 29, 'rgba(38, 22, 10, 0.28)', 32, 1);
+        // Subtle left & right plank curb bevel
+        px(ctx, 0, 0, '#543218', 1, 32);
+        px(ctx, 31, 0, '#543218', 1, 32);
+      })
+    );
+  }
+  return variants;
 }
 
 function buildFountainFrames(): HTMLCanvasElement[] {
   const frames: HTMLCanvasElement[] = [];
-  for (let f = 0; f < 4; f++) {
+  for (let f = 0; f < 2; f++) {
     frames.push(
-      makeCanvas(64, 64, (ctx) => {
-        // Sculpted octagonal limestone basin (64x64 native!)
-        fillPixelEllipse(ctx, 32, 46, 28, 15, 'rgba(18, 22, 28, 0.34)');
-        fillPixelEllipse(ctx, 32, 42, 27, 15, WORLD_OUTLINE);
-        fillPixelEllipse(ctx, 32, 40, 25, 13, '#968f82');
-        fillPixelEllipse(ctx, 32, 37, 24, 12, '#c8c1b2');
-        // Shimmering spring water
-        fillPixelEllipse(ctx, 32, 37, 20, 9, '#1c7ea8');
-        fillPixelEllipse(ctx, 32, 36, 17, 7, '#38bdf8');
-        const ripR = 6 + (f % 4) * 3;
-        fillPixelEllipse(ctx, 32, 36, ripR, Math.max(2, Math.round(ripR * 0.42)), '#bae6fd');
-        // Carved tiered pedestal
-        roundedPill(ctx, 26, 17, 12, 21, 3, WORLD_OUTLINE);
-        roundedPill(ctx, 27, 18, 10, 19, 2, '#bdb6a8');
-        px(ctx, 28, 19, '#e6e0d2', 4, 16);
-        fillPixelEllipse(ctx, 32, 19, 11, 5, WORLD_OUTLINE);
-        fillPixelEllipse(ctx, 32, 18, 9, 4, '#d4cdc0');
-        fillPixelEllipse(ctx, 32, 17, 6, 2, '#38bdf8');
-        // Animated sparkling water jets!
-        const sp = f % 2 === 0 ? 0 : 1;
-        px(ctx, 30, 8 + sp, '#e0f2fe', 4, 9);
-        px(ctx, 31, 6 + sp, '#ffffff', 2, 6);
-        px(ctx, 23, 19 + sp, '#bae6fd', 2, 15);
-        px(ctx, 39, 19 + (1 - sp), '#bae6fd', 2, 15);
+      makeCanvas(32, 32, (ctx) => {
+        // Soft grounded shadow onto courtyard flagstones
+        fillPixelEllipse(ctx, 16, 19, 14, 11, 'rgba(28,20,15,0.42)');
+        // Warm ink rim & carved Valenhold sandstone-slate basin
+        fillPixelEllipse(ctx, 16, 17, 14, 11, WORLD_OUTLINE);
+        fillPixelEllipse(ctx, 16, 17, 13, 10, '#968f83');
+        fillPixelEllipse(ctx, 16, 18, 12, 9, '#756e64');
+        fillPixelEllipse(ctx, 15, 16, 12, 9, '#aba396');
+        // Crystal sanctuary pool
+        fillPixelEllipse(ctx, 16, 17, 10, 7, '#266d9e');
+        fillPixelEllipse(ctx, 16, 16, 9, 6, '#3b90c7');
+        // Animated water rings
+        fillPixelEllipse(ctx, 16, 16, f === 0 ? 6 : 7, f === 0 ? 4 : 5, '#68c2f0');
+        fillPixelEllipse(ctx, 16, 16, f === 0 ? 4 : 5, f === 0 ? 2 : 3, '#3b90c7');
+        // Carved center pedestal with dark outline trim
+        px(ctx, 12, 13, WORLD_OUTLINE, 8, 7);
+        px(ctx, 13, 13, '#736c62', 6, 6);
+        px(ctx, 14, 12, '#b3aba0', 4, 4);
+        // Animated sparkling water plume
+        const plumeY = f === 0 ? 6 : 5;
+        px(ctx, 15, plumeY, '#8de4ff', 2, 8);
+        px(ctx, 15, plumeY, '#eefcff', 1, 5);
+        px(ctx, 12, plumeY + 2, '#9ce8ff', 2, 2);
+        px(ctx, 18, plumeY + 2, '#9ce8ff', 2, 2);
+        px(ctx, f === 0 ? 11 : 10, 12, '#ddf8ff', 1, 1);
+        px(ctx, f === 0 ? 20 : 21, 11, '#ddf8ff', 1, 1);
       })
     );
   }
@@ -326,256 +457,505 @@ function buildFountainFrames(): HTMLCanvasElement[] {
 }
 
 function buildDungeonWallVariants(): HTMLCanvasElement[] {
-  return [0, 1, 2].map((v) =>
-    makeCanvas(64, 64, (ctx) => {
-      px(ctx, 0, 0, '#2a2623', 64, 64);
-      // Heavy bevel-dressed fortress stonework
-      for (let r = 0; r < 4; r++) {
-        const y = r * 16 + 1;
-        const off = (r % 2) * 14;
-        for (let bx = -14 + off; bx < 68; bx += 28) {
-          const col = (r + bx + v) % 3 === 0 ? '#5c5752' : '#4f4a45';
-          roundedPill(ctx, bx, y, 26, 14, 2, col);
-          px(ctx, bx + 2, y + 1, '#7a746e', 21, 2);
-          px(ctx, bx + 2, y + 12, '#36322f', 22, 2);
+  const variants: HTMLCanvasElement[] = [];
+  for (let v = 0; v < 3; v++) {
+    variants.push(
+      makeCanvas(32, 32, (ctx) => {
+        px(ctx, 0, 0, WORLD_OUTLINE, 32, 32);
+        // Top cap stone face (2.5D depth)
+        px(ctx, 1, 1, '#5d554d', 30, 11);
+        px(ctx, 1, 1, '#7a7066', 30, 2);
+        px(ctx, 1, 11, '#3d3732', 30, 1);
+        px(ctx, 15, 1, '#2b2521', 1, 11);
+        // Chiseled front dungeon masonry blocks
+        const blocks: Array<[number, number, number, number]> = [
+          [1, 13, 14, 8],
+          [16, 13, 15, 8],
+          [1, 22, 8, 9],
+          [10, 22, 13, 9],
+          [24, 22, 7, 9]
+        ];
+        for (let i = 0; i < blocks.length; i++) {
+          const [bx, by, bw, bh] = blocks[i];
+          const shade = (i + v) % 2 === 0 ? '#48413b' : '#3f3934';
+          px(ctx, bx, by, shade, bw, bh);
+          px(ctx, bx, by, '#625a52', bw, 1);
+          px(ctx, bx, by + bh - 1, '#2b2521', bw, 1);
         }
-      }
-      // Subtle top parapet highlight
-      px(ctx, 0, 0, '#8c857d', 64, 4);
-      px(ctx, 0, 4, '#36322f', 64, 2);
-    })
-  );
+        if (v === 1) {
+          px(ctx, 19, 15, WORLD_OUTLINE, 1, 4);
+          px(ctx, 20, 18, WORLD_OUTLINE, 2, 1);
+        } else if (v === 2) {
+          px(ctx, 4, 12, '#3d6625', 4, 2);
+          px(ctx, 5, 11, '#5d9137', 2, 1);
+        }
+      })
+    );
+  }
+  return variants;
 }
 
 function buildCliffVariants(): HTMLCanvasElement[] {
-  return [0, 1, 2].map((v) =>
-    makeCanvas(64, 64, (ctx) => {
-      px(ctx, 0, 0, '#544e47', 64, 64);
-      // Layered limestone strata slabs
-      const slabs: Array<[number, number, number, number, string, string]> = [
-        [2, 14, 30, 22, '#7d756b', '#9c9489'],
-        [33, 16, 29, 24, '#70695f', '#8f877c'],
-        [3, 38, 28, 24, '#665f56', '#827a70'],
-        [33, 41, 29, 21, '#5e5850', '#7a7268']
-      ];
-      for (const [sx, sy, sw, sh, mid, hi] of slabs) {
-        roundedPill(ctx, sx, sy, sw, sh, 4, mid);
-        px(ctx, sx + 3, sy + 2, hi, sw - 7, 3);
-        px(ctx, sx + 2, sy + sh - 3, '#3d3833', sw - 4, 3);
-      }
-      // Lush emerald moss cap overhanging top lip
-      px(ctx, 0, 0, '#4c7d2e', 64, 13);
-      px(ctx, 0, 0, '#62993d', 64, 5);
-      for (let x = 0; x < 64; x += 8) {
-        const hang = 5 + (hash2d(v, x, 503) % 8);
-        roundedPill(ctx, x, 9, 9, hang, 3, '#3f6b25');
-        px(ctx, x + 2, 10, '#5e943a', 4, 2);
-      }
-    })
-  );
+  const variants: HTMLCanvasElement[] = [];
+  for (let v = 0; v < 4; v++) {
+    variants.push(
+      makeCanvas(32, 32, (ctx) => {
+        // Deep earthy shadow crevices behind sculpted rock strata
+        px(ctx, 0, 0, '#261f19', 32, 32);
+        // Lush highland grassy plateau rim capping the cliff top
+        px(ctx, 0, 0, '#4e7d2e', 32, 9);
+        px(ctx, 0, 0, '#6aa340', 32, 3);
+        px(ctx, 0, 7, '#35591d', 32, 2);
+        // Organic hanging mossy turf tongues draping over rock brow
+        const overhangs = v % 2 === 0 ? [1, 8, 16, 24] : [3, 11, 19, 26];
+        for (const ox of overhangs) {
+          px(ctx, ox, 8, '#4e7d2e', 5, 3);
+          px(ctx, ox + 1, 11, '#2e4f19', 3, 2);
+        }
+        // Multi-tiered stratified limestone & boulder cliff face with strong sunlit top planes
+        const ledges: Array<[number, number, number, number, string, string, string]> = [
+          [1, 11, 14, 9, '#7d6e5c', '#a3927d', '#4a4035'],
+          [16, 11, 15, 10, '#6e6050', '#91806c', '#40372e'],
+          [1, 21, 10, 9, '#615446', '#827260', '#383028'],
+          [12, 22, 12, 8, '#756655', '#998773', '#453b31'],
+          [25, 22, 6, 8, '#594d40', '#786857', '#332b24']
+        ];
+        for (const [bx, by, bw, bh, body, hi, sh] of ledges) {
+          px(ctx, bx, by, body, bw, bh);
+          px(ctx, bx, by, hi, bw, 2);
+          px(ctx, bx, by + bh - 2, sh, bw, 2);
+          px(ctx, bx + bw - 2, by + 2, sh, 2, bh - 2);
+        }
+        // Natural rock fissures, hanging mossy vines & highland flora
+        if (v === 0) {
+          px(ctx, 6, 3, '#facc15', 2, 2);
+          px(ctx, 21, 15, '#2b241d', 1, 5);
+          px(ctx, 22, 19, '#2b241d', 2, 1);
+        } else if (v === 1) {
+          px(ctx, 13, 12, '#3d7024', 5, 3);
+          px(ctx, 14, 15, '#2d541a', 3, 3);
+          px(ctx, 24, 3, '#f1f5f9', 2, 2);
+        } else if (v === 2) {
+          px(ctx, 3, 17, '#3d7024', 4, 3);
+          px(ctx, 4, 20, '#5a9938', 2, 2);
+          px(ctx, 18, 25, '#2b241d', 3, 1);
+          px(ctx, 9, 4, '#fb7185', 2, 1);
+        } else {
+          px(ctx, 26, 13, '#4e7d2e', 3, 3);
+          px(ctx, 7, 14, '#b5a38d', 4, 1);
+        }
+        // Dark grounded rock foot rim
+        px(ctx, 0, 30, '#261f19', 32, 2);
+      })
+    );
+  }
+  return variants;
 }
 
 function buildVerticalCliffVariants(side: 'west' | 'east'): HTMLCanvasElement[] {
-  return [0, 1].map((v) =>
-    makeCanvas(64, 64, (ctx) => {
-      px(ctx, 0, 0, '#5a534b', 64, 64);
-      for (let y = 2; y < 60; y += 18) {
-        roundedPill(ctx, 4, y, 56, 16, 4, (y + v) % 2 === 0 ? '#756e64' : '#696259');
-        px(ctx, 8, y + 2, '#91897d', 44, 2);
-        px(ctx, 6, y + 13, '#423d37', 50, 2);
-      }
-      // Mossy grass edge ONLY on outer mountain lip
-      const gx = side === 'west' ? 0 : 48;
-      px(ctx, gx, 0, '#4c7d2e', 16, 64);
-      px(ctx, side === 'west' ? 0 : 54, 0, '#62993d', 10, 64);
-    })
-  );
+  const variants: HTMLCanvasElement[] = [];
+  for (let v = 0; v < 4; v++) {
+    variants.push(
+      makeCanvas(32, 32, (ctx) => {
+        // Continuous weathered limestone bedrock face spanning top-to-bottom seamlessly
+        px(ctx, 0, 0, '#2c241d', 32, 32);
+        const isWest = side === 'west';
+        const grassX = isWest ? 0 : 21;
+        const grassEdgeX = isWest ? 9 : 21;
+        const overhangX = isWest ? 10 : 19;
+        const rockStartX = isWest ? 11 : 1;
+        const rockW = 20;
+
+        // Lush highland meadow shoulder running vertically along the outer map edge
+        px(ctx, grassX, 0, '#4e7d2e', 11, 32);
+        px(ctx, isWest ? 0 : 28, 0, '#62963b', 4, 32);
+        px(ctx, grassEdgeX, 0, '#3b6321', 2, 32);
+        const tufts = v % 2 === 0 ? [3, 13, 24] : [6, 17, 27];
+        for (const ty of tufts) {
+          px(ctx, overhangX, ty, '#4e7d2e', 3, 4);
+          px(ctx, isWest ? overhangX + 2 : overhangX - 1, ty + 1, '#365b1e', 1, 2);
+        }
+
+        // Continuous stratified limestone face running cleanly downward with zero horizontal stripes
+        const blocks: Array<[number, number, number, number, string, string]> = [
+          [rockStartX, 1, 10, 14, '#7a6c5b', '#938370'],
+          [rockStartX + 10, 1, rockW - 10, 10, '#6b5e4f', '#857563'],
+          [rockStartX, 16, 8, 15, '#625648', '#796a5a'],
+          [rockStartX + 9, 12, rockW - 9, 19, '#736555', '#8c7c69']
+        ];
+        for (const [bx, by, bw, bh, body, hi] of blocks) {
+          px(ctx, bx, by, body, bw, bh);
+          px(ctx, bx, by, hi, bw, 1);
+          px(ctx, bx + bw - 1, by, '#3b322a', 1, bh);
+        }
+
+        // Subtle wildflowers & rock moss accents
+        if (v === 0) {
+          px(ctx, isWest ? 3 : 26, 8, '#facc15', 2, 2);
+          px(ctx, rockStartX + 4, 19, '#4a7a2c', 3, 2);
+        } else if (v === 1) {
+          px(ctx, isWest ? 4 : 25, 22, '#e2e8f0', 2, 2);
+          px(ctx, rockStartX + 12, 6, '#3b322a', 1, 4);
+        } else if (v === 2) {
+          px(ctx, isWest ? 2 : 27, 15, '#fb7185', 2, 2);
+          px(ctx, rockStartX + 11, 24, '#4a7a2c', 3, 2);
+        } else {
+          px(ctx, rockStartX + 3, 7, '#9e8e7a', 3, 1);
+          px(ctx, rockStartX + 14, 17, '#4e7d2e', 2, 3);
+        }
+
+        // Crisp dark ground shadow kissing the inner meadow grass edge
+        px(ctx, isWest ? 30 : 0, 0, '#2e261f', 2, 32);
+      })
+    );
+  }
+  return variants;
 }
 
 function buildCryptVariants(): HTMLCanvasElement[] {
-  return [0, 1, 2, 3].map((v) =>
-    makeCanvas(64, 64, (ctx) => {
-      px(ctx, 0, 0, '#272a30', 64, 64);
-      roundedPill(ctx, 2, 2, 28, 28, 3, '#454a54');
-      px(ctx, 5, 4, '#5e6573', 20, 2);
-      roundedPill(ctx, 34, 2, 28, 28, 3, '#3e434d');
-      px(ctx, 37, 4, '#565d6b', 20, 2);
-      roundedPill(ctx, 2, 34, 28, 28, 3, '#3e434d');
-      px(ctx, 5, 36, '#565d6b', 20, 2);
-      roundedPill(ctx, 34, 34, 28, 28, 3, '#484e59');
-      px(ctx, 37, 36, '#626a78', 20, 2);
-      if (v === 1 || v === 3) {
-        px(ctx, 18, 28, '#2b4f3a', 8, 4);
-        px(ctx, 20, 28, '#467a56', 4, 2);
-      }
-    })
-  );
+  const variants: HTMLCanvasElement[] = [];
+  for (let v = 0; v < 4; v++) {
+    variants.push(
+      makeCanvas(32, 32, (ctx) => {
+        px(ctx, 0, 0, '#211d1b', 32, 32);
+        const tiles: Array<[number, number, number, number]> = [
+          [1, 1, 14, 14],
+          [17, 1, 14, 14],
+          [1, 17, 14, 14],
+          [17, 17, 14, 14]
+        ];
+        for (let i = 0; i < tiles.length; i++) {
+          const [tx, ty, tw, th] = tiles[i];
+          const col = (i + v) % 2 === 0 ? '#342f2d' : '#2d2927';
+          px(ctx, tx, ty, col, tw, th);
+          px(ctx, tx, ty, '#423c39', tw - 1, 1);
+          px(ctx, tx, ty + th - 1, '#1e1a19', tw, 1);
+        }
+        if (v === 2) {
+          px(ctx, 7, 9, WORLD_OUTLINE, 3, 1);
+          px(ctx, 9, 10, WORLD_OUTLINE, 1, 3);
+        } else if (v === 3) {
+          px(ctx, 21, 22, '#403936', 3, 2);
+          px(ctx, 22, 22, '#524a46', 1, 1);
+        }
+      })
+    );
+  }
+  return variants;
 }
 
 function buildSanctumVariants(): HTMLCanvasElement[] {
-  return [0, 1, 2].map((v) =>
-    makeCanvas(64, 64, (ctx) => {
-      px(ctx, 0, 0, '#2e2538', 64, 64);
-      roundedPill(ctx, 2, 2, 60, 60, 4, '#4e425e');
-      roundedPill(ctx, 6, 6, 52, 52, 3, '#5c4e6e');
-      px(ctx, 8, 8, '#77678c', 46, 2);
-      // Gilded sanctum filigree border inlay
-      px(ctx, 10, 10, '#a88332', 44, 1);
-      px(ctx, 10, 53, '#a88332', 44, 1);
-      if (v === 1) {
-        px(ctx, 28, 28, '#d4a63f', 8, 8);
-        px(ctx, 30, 30, '#fef08a', 4, 4);
-      }
-    })
-  );
+  const variants: HTMLCanvasElement[] = [];
+  for (let v = 0; v < 4; v++) {
+    variants.push(
+      makeCanvas(32, 32, (ctx) => {
+        px(ctx, 0, 0, '#19212a', 32, 32);
+        px(ctx, 1, 1, '#26323f', 30, 30);
+        px(ctx, 2, 2, '#334354', 28, 1);
+        px(ctx, 2, 29, '#1b242e', 28, 1);
+        px(ctx, 14, 10, '#3a5066', 4, 12);
+        px(ctx, 10, 14, '#3a5066', 12, 4);
+        if (v === 0 || v === 2) {
+          px(ctx, 15, 15, '#4eb4e6', 2, 2);
+          px(ctx, 15, 15, '#a8ecff', 1, 1);
+        }
+      })
+    );
+  }
+  return variants;
 }
 
 function buildLavaVariants(): HTMLCanvasElement[] {
-  return [0, 1, 2].map((v) =>
-    makeCanvas(64, 64, (ctx) => {
-      px(ctx, 0, 0, '#241c1d', 64, 64);
-      roundedPill(ctx, 2, 2, 28, 28, 4, '#362c2e');
-      roundedPill(ctx, 34, 4, 28, 26, 4, '#32282a');
-      roundedPill(ctx, 4, 34, 26, 28, 4, '#32282a');
-      roundedPill(ctx, 34, 34, 28, 28, 4, '#382d30');
-      // Glowing molten magma fissure veins
-      px(ctx, 28, 0, '#dc2626', 6, 64);
-      px(ctx, 29, 0, '#f97316', 4, 64);
-      px(ctx, 30, 6 + v * 8, '#fde047', 2, 22);
-      px(ctx, 0, 29, '#dc2626', 64, 5);
-      px(ctx, 0, 30, '#f97316', 64, 3);
-      px(ctx, 14 + v * 6, 30, '#fef08a', 18, 2);
+  return [
+    makeCanvas(32, 32, (ctx) => {
+      px(ctx, 0, 0, '#26201e', 32, 32);
+      px(ctx, 1, 1, '#332b28', 14, 14);
+      px(ctx, 17, 17, '#332b28', 14, 14);
+      px(ctx, 6, 4, '#8c2814', 6, 12);
+      px(ctx, 10, 12, '#8c2814', 12, 7);
+      px(ctx, 18, 17, '#8c2814', 6, 11);
+      px(ctx, 7, 5, '#d94d1e', 4, 10);
+      px(ctx, 11, 13, '#d94d1e', 10, 5);
+      px(ctx, 19, 18, '#d94d1e', 4, 9);
+      px(ctx, 8, 7, '#ffad33', 2, 6);
+      px(ctx, 12, 14, '#ffad33', 8, 3);
+      px(ctx, 20, 19, '#ffdf6b', 2, 5);
     })
-  );
-}
-
-function buildSandVariants(): HTMLCanvasElement[] {
-  return [0, 1, 2, 3].map((v) =>
-    makeCanvas(64, 64, (ctx) => {
-      px(ctx, 0, 0, '#e3c996', 64, 64);
-      for (let i = 0; i < 4; i++) {
-        const cx = 12 + (hash2d(v, i, 601) % 40);
-        const cy = 12 + (hash2d(v, i, 607) % 40);
-        fillPixelEllipse(ctx, cx, cy, 14, 5, i % 2 === 0 ? '#edd7a8' : '#d4b783');
-      }
-      px(ctx, 10 + v * 6, 22 + v * 5, '#cca972', 18, 2);
-      px(ctx, 12 + v * 6, 20 + v * 5, '#f5e4be', 14, 1);
-      if (v === 2) {
-        px(ctx, 42, 44, '#f9a8d4', 4, 3);
-        px(ctx, 43, 44, '#fff1f2', 2, 1);
-      }
-    })
-  );
-}
-
-function buildSnowVariants(): HTMLCanvasElement[] {
-  return [0, 1, 2, 3].map((v) =>
-    makeCanvas(64, 64, (ctx) => {
-      px(ctx, 0, 0, '#e6f0f8', 64, 64);
-      for (let i = 0; i < 4; i++) {
-        const cx = 14 + (hash2d(v, i, 701) % 36);
-        const cy = 14 + (hash2d(v, i, 709) % 36);
-        fillPixelEllipse(ctx, cx, cy, 14, 6, i % 2 === 0 ? '#ffffff' : '#d2e2f0');
-      }
-      px(ctx, 16 + v * 8, 24 + v * 4, '#ffffff', 3, 2);
-      px(ctx, 42 - v * 5, 44, '#bae6fd', 2, 2);
-    })
-  );
-}
-
-function buildIceVariants(): HTMLCanvasElement[] {
-  return [0, 1, 2].map((v) =>
-    makeCanvas(64, 64, (ctx) => {
-      px(ctx, 0, 0, '#8cc9e8', 64, 64);
-      fillPixelEllipse(ctx, 26, 24, 18, 10, '#a6daf2');
-      fillPixelEllipse(ctx, 44, 46, 15, 8, '#7ab9db');
-      for (let i = 0; i < 12; i++) {
-        px(ctx, 8 + i * 2 + v * 4, 10 + i * 2, '#e0f7ff', 4, 2);
-      }
-      if (v === 1) {
-        px(ctx, 24, 18, '#3b7a9e', 2, 12);
-        px(ctx, 26, 28, '#3b7a9e', 10, 2);
-        px(ctx, 34, 30, '#e6f9ff', 2, 8);
-      }
-    })
-  );
-}
-
-/** Towering native 64px-scale (88x112) multi-lobe storybook trees with lush dappled foliage & root flare! */
-function buildTreeCanopies(): HTMLCanvasElement[] {
-  const palettes = [
-    { out: '#18331a', sh: '#265928', mid: '#3b8238', hi: '#64b04c', spark: '#9be070', barkM: '#734828', barkH: '#9c683d', barkD: '#4a2b15', birch: false },
-    { out: '#152e1d', sh: '#214f31', mid: '#337544', hi: '#59a35b', spark: '#8cd479', barkM: '#6e4526', barkH: '#946239', barkD: '#452813', birch: false },
-    { out: '#203d19', sh: '#3d7029', mid: '#5fa13a', hi: '#94cc56', spark: '#ccf086', barkM: '#dce3eb', barkH: '#ffffff', barkD: '#94a3b8', birch: true },
-    { out: '#18331a', sh: '#2a5c28', mid: '#428a39', hi: '#71ba4e', spark: '#a8e677', barkM: '#784c2b', barkH: '#a16c42', barkD: '#4c2c16', birch: false }
   ];
+}
 
-  return palettes.map((pal) => {
-    const raw = makeCanvas(88, 112, (ctx) => {
-      const cx = 44;
-      // Flared tree roots anchored cleanly on row ~106
-      fillPixelEllipse(ctx, cx, 104, 14, 5, pal.barkD);
-      fillPixelEllipse(ctx, cx, 103, 11, 4, pal.barkM);
-      roundedPill(ctx, cx - 8, 66, 16, 38, 4, pal.barkM);
-      px(ctx, cx - 6, 68, pal.barkH, 4, 32);
-      px(ctx, cx + 4, 68, pal.barkD, 4, 34);
-      if (pal.birch) {
-        px(ctx, cx - 5, 76, '#334155', 6, 2);
-        px(ctx, cx + 1, 86, '#334155', 6, 2);
-        px(ctx, cx - 4, 94, '#334155', 5, 2);
+/**
+ * Helper: paints a gnarled cottage-oak tree trunk & splayed twisting roots with deep canopy
+ * cast shadow, 1px vertical bark fissures, root moss, and meadow grass blades hugging the roots.
+ */
+function drawGnarledTrunk44(
+  ctx: CanvasRenderingContext2D,
+  barkDark: string,
+  barkMid: string,
+  barkHi: string,
+  rootY = 51
+): void {
+  // Core trunk column (x=17..26, y=33..rootY)
+  px(ctx, 17, 33, barkDark, 10, rootY - 32);
+  px(ctx, 18, 33, barkMid, 7, rootY - 32);
+  px(ctx, 19, 34, barkHi, 3, rootY - 34);
+
+  // Splayed organic left, center & right root claws hugging the meadow turf
+  px(ctx, 12, rootY - 3, barkDark, 6, 4);
+  px(ctx, 13, rootY - 3, barkMid, 4, 2);
+  px(ctx, 14, rootY - 3, barkHi, 2, 1);
+  px(ctx, 10, rootY - 1, barkDark, 4, 3);
+  px(ctx, 11, rootY - 1, barkMid, 2, 1);
+
+  px(ctx, 26, rootY - 3, barkDark, 6, 4);
+  px(ctx, 26, rootY - 3, barkMid, 3, 2);
+  px(ctx, 30, rootY - 1, barkDark, 4, 3);
+
+  px(ctx, 19, rootY - 1, barkMid, 6, 4);
+  px(ctx, 20, rootY - 1, barkHi, 3, 2);
+  px(ctx, 23, rootY, barkDark, 2, 3);
+
+  // Crisp 1px vertical bark fissures & root knot crevices
+  px(ctx, 21, 37, WORLD_OUTLINE, 1, 9);
+  px(ctx, 24, 39, '#331c0d', 1, 8);
+  px(ctx, 18, 43, '#331c0d', 1, 5);
+  px(ctx, 15, rootY - 1, '#331c0d', 2, 1);
+  px(ctx, 27, rootY - 1, '#331c0d', 2, 1);
+
+  // Deep cool canopy shadow directly under the lower foliage skirt
+  px(ctx, 17, 33, '#2b190d', 10, 4);
+  px(ctx, 18, 37, '#3d2312', 8, 2);
+
+  // Subtle moss tucked into root hollow + delicate grass blades anchoring roots to the ground
+  px(ctx, 16, rootY - 2, '#3d6923', 2, 2);
+  px(ctx, 16, rootY - 2, '#629937', 1, 1);
+  px(ctx, 11, rootY + 1, '#3d6923', 2, 2);
+  px(ctx, 12, rootY, '#6ea63c', 1, 2);
+  px(ctx, 29, rootY + 1, '#3d6923', 2, 2);
+  px(ctx, 30, rootY, '#629937', 1, 2);
+  px(ctx, 22, rootY + 2, '#4a7a28', 2, 1);
+}
+
+/**
+ * Helper: paints a lush sculpted leafy bough cluster with deep underside shadow, mid woodland
+ * volume, sunlit top-left crown, and crisp dark interior bough crevice for true 16-bit depth.
+ */
+function drawSculptedBough(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  deep: string,
+  dark: string,
+  mid: string,
+  hi: string,
+  bright?: string
+): void {
+  fillPixelEllipse(ctx, cx, cy + 1, rx, ry, deep);
+  fillPixelEllipse(ctx, cx, cy, rx, Math.max(2, ry - 1), dark);
+  fillPixelEllipse(ctx, cx - 1, cy - 1, Math.max(2, rx - 1), Math.max(2, ry - 2), mid);
+  fillPixelEllipse(ctx, cx - 1, cy - 2, Math.max(2, rx - 3), Math.max(1, ry - 3), hi);
+  if (bright && rx >= 5 && ry >= 4) {
+    px(ctx, cx - Math.floor(rx * 0.45), cy - Math.floor(ry * 0.55), bright, Math.max(2, rx - 4), 1);
+    px(ctx, cx - Math.floor(rx * 0.3), cy - Math.floor(ry * 0.55) + 1, bright, Math.max(1, rx - 5), 1);
+  }
+}
+
+/**
+ * Builds towering 44x56 sculpted 16-bit RPG trees (exact 32px/tile 1:1 texel density matching
+ * our 48x48 Heroes, NPCs & Valenhold Cottages) with warm #1c140f outlines, interior bough crevices,
+ * notched leafy silhouettes, gnarled fissured bark, and splayed roots grounded in meadow grass.
+ */
+function buildTreeCanopies(): HTMLCanvasElement[] {
+  const trees: HTMLCanvasElement[] = [];
+
+  for (let v = 0; v < 4; v++) {
+    const c = makeCanvas(44, 56, (ctx) => {
+      if (v === 2) {
+        // Variant 2: Towering Sculpted Woodland Pine / Conifer with 4 tiered jagged needle boughs
+        drawGnarledTrunk44(ctx, '#4a2614', '#6b3a1f', '#8c502d', 52);
+
+        const tiers: Array<[number, number, number]> = [
+          [35, 16, 6],
+          [26, 14, 6],
+          [17, 11, 6],
+          [9, 7, 5]
+        ];
+        for (let t = 0; t < tiers.length; t++) {
+          const [cy, rx, ry] = tiers[t];
+          // Shaded evergreen under-bough
+          fillPixelEllipse(ctx, 22, cy + 2, rx, ry, '#173822');
+          fillPixelEllipse(ctx, 22, cy, rx - 1, ry - 1, '#24542f');
+          // Hanging notched pine bough tips across lower skirt
+          for (let bx = 22 - rx + 2; bx <= 22 + rx - 3; bx += 4) {
+            px(ctx, bx, cy + ry - 1, '#173822', 2, 3);
+            px(ctx, bx, cy + ry - 2, '#2d6636', 2, 2);
+          }
+          // Sunlit pine needle terraces & top-left rim highlights
+          fillPixelEllipse(ctx, 21, cy - 1, Math.max(3, rx - 3), Math.max(2, ry - 2), '#3b7d3e');
+          fillPixelEllipse(ctx, 20, cy - 2, Math.max(2, rx - 5), Math.max(1, ry - 3), '#5da14a');
+          px(ctx, 20 - Math.max(1, Math.floor(rx * 0.35)), cy - ry + 2, '#82c45e', Math.max(2, rx - 4), 1);
+          // Crisp dark interior tier overhang crease separating bough tiers
+          if (t < tiers.length - 1) {
+            px(ctx, 22 - rx + 5, cy - ry + 1, '#13291a', (rx - 5) * 2, 1);
+          }
+        }
+        // Pointed sunlit pine leader spire
+        px(ctx, 21, 3, '#3b7d3e', 2, 3);
+        px(ctx, 21, 2, '#82c45e', 1, 2);
+        return;
       }
 
-      // Organic multi-lobe storybook foliage crown (ZERO square boxes!)
-      const lobes: Array<[number, number, number, number]> = [
-        [cx - 21, 56, 20, 17],
-        [cx + 21, 57, 20, 16],
-        [cx, 62, 25, 16],
-        [cx - 15, 38, 21, 18],
-        [cx + 15, 39, 20, 17],
-        [cx, 26, 22, 18]
-      ];
-      for (const [lx, ly, rx, ry] of lobes) fillPixelEllipse(ctx, lx, ly + 2, rx, ry, pal.sh);
-      for (const [lx, ly, rx, ry] of lobes) fillPixelEllipse(ctx, lx - 1, ly - 2, rx - 2, ry - 3, pal.mid);
-      for (const [lx, ly, rx, ry] of lobes.slice(3)) {
-        fillPixelEllipse(ctx, lx - 4, ly - 6, Math.max(5, rx - 8), Math.max(4, ry - 8), pal.hi);
-        fillPixelEllipse(ctx, lx - 6, ly - 9, Math.max(3, rx - 14), Math.max(3, ry - 12), pal.spark);
+      // Variants 0, 1, 3: Towering hand-sculpted Valenhold & Meadow Oaks!
+      drawGnarledTrunk44(ctx, '#4d2c15', '#734522', '#996034', 52);
+
+      // Variant-specific emerald palettes for rich natural forest variety
+      const deep = v === 1 ? '#18381d' : '#1b3e1f';
+      const dark = v === 1 ? '#224f24' : '#265927';
+      const mid = v === 1 ? '#336e2a' : '#3a7d2e';
+      const hi = v === 1 ? '#4d9134' : '#56a139';
+      const bright = v === 1 ? '#72b543' : '#7ec449';
+      const crownTip = v === 1 ? '#93cf59' : '#a1de62';
+      const sx = v === 1 ? -1 : v === 3 ? 1 : 0;
+
+      // 1. Deep lower canopy skirt (gives weight & casts shadow onto the trunk)
+      fillPixelEllipse(ctx, 22, 32, 16, 9, deep);
+      fillPixelEllipse(ctx, 11, 32, 8, 6, deep);
+      fillPixelEllipse(ctx, 33, 32, 8, 6, deep);
+
+      // 2. Main structural mid-forest volume
+      fillPixelEllipse(ctx, 22, 24, 17, 13, dark);
+      fillPixelEllipse(ctx, 10, 26, 8, 7, dark);
+      fillPixelEllipse(ctx, 34, 26, 8, 7, dark);
+      fillPixelEllipse(ctx, 22 + sx, 14, 13, 9, dark);
+
+      // 3. Sculpted lower & flank leafy bough clusters
+      drawSculptedBough(ctx, 11, 28, 7, 5, deep, dark, mid, hi);
+      drawSculptedBough(ctx, 33, 28, 7, 5, deep, dark, mid, hi);
+      drawSculptedBough(ctx, 22, 30, 8, 5, deep, dark, mid, hi);
+
+      // 4. Sculpted mid-crown leafy boughs (overlapping with crisp dark crevices beneath!)
+      drawSculptedBough(ctx, 14 + sx, 20, 8, 6, deep, dark, mid, hi, bright);
+      drawSculptedBough(ctx, 30 + sx, 21, 8, 6, deep, dark, mid, hi, bright);
+      drawSculptedBough(ctx, 22 + sx, 22, 9, 6, deep, dark, mid, hi, bright);
+
+      // 5. High sunlit top crown boughs
+      drawSculptedBough(ctx, 17 + sx, 12, 7, 5, dark, mid, hi, bright, crownTip);
+      drawSculptedBough(ctx, 27 + sx, 13, 7, 5, dark, mid, hi, bright, crownTip);
+      drawSculptedBough(ctx, 22 + sx, 9, 8, 5, dark, mid, hi, bright, crownTip);
+
+      // 6. Explicit crisp dark interior bough-crevice arcs (signature sculpted 16-bit depth!)
+      px(ctx, 11, 25, deep, 4, 1);
+      px(ctx, 15, 26, deep, 3, 1);
+      px(ctx, 27, 26, deep, 5, 1);
+      px(ctx, 18, 17, '#1e4721', 4, 1);
+      px(ctx, 25, 18, '#1e4721', 4, 1);
+      px(ctx, 15, 34, WORLD_OUTLINE, 3, 1);
+      px(ctx, 26, 34, WORLD_OUTLINE, 3, 1);
+
+      // 7. Hand-placed outer leafy silhouette puffs breaking geometric oval curves
+      px(ctx, 5, 25, dark, 2, 3);
+      px(ctx, 6, 23, mid, 2, 2);
+      px(ctx, 37, 25, dark, 2, 3);
+      px(ctx, 36, 22, mid, 2, 2);
+      px(ctx, 14 + sx, 6, hi, 3, 2);
+      px(ctx, 27 + sx, 7, mid, 3, 2);
+      px(ctx, 20 + sx, 4, bright, 4, 2);
+      px(ctx, 19 + sx, 5, crownTip, 3, 1);
+
+      // 8. Leaf-dapple texture glints
+      px(ctx, 11, 18, bright, 2, 1);
+      px(ctx, 28, 15, bright, 2, 1);
+      px(ctx, 20, 20, bright, 2, 1);
+      px(ctx, 9, 27, hi, 2, 1);
+      px(ctx, 32, 27, hi, 2, 1);
+
+      // Variant 3: Charming sunlit Valenhold Orchard Oak blossoms
+      if (v === 3) {
+        const blossoms: Array<[number, number, string]> = [
+          [14, 14, '#ffe885'],
+          [26, 11, '#fff6cc'],
+          [19, 22, '#f7b2b7'],
+          [31, 21, '#ffe885'],
+          [12, 26, '#fff6cc'],
+          [24, 28, '#f7b2b7']
+        ];
+        for (const [bx, by, col] of blossoms) {
+          px(ctx, bx, by + 1, '#234a20', 2, 1);
+          px(ctx, bx, by, col, 2, 1);
+          px(ctx, bx, by - 1, '#ffffff', 1, 1);
+        }
       }
     });
-    return applyPixelOutline(raw, WORLD_OUTLINE);
-  });
+
+    trees.push(upgradeSpriteHD(c, WORLD_OUTLINE, false, 0.82));
+  }
+  return trees;
 }
 
-function buildOrganicEdges64(
-  fillCol: string,
-  darkCol: string,
-  hiCol: string,
-  shadowCol: string,
-  depth = 10
+/**
+ * Generates soft organic curved edge transition overlays so meadow grass overhangs dirt trails
+ * and stone plazas with delicate 1px blades and gentle earthy shadows (no boxy sawtooth borders!).
+ */
+function buildScallopedEdges(
+  outerColor: string,
+  midColor: string,
+  brightColor: string,
+  lipShadow: string,
+  depthBase: number,
+  bladeTip?: string
 ): EdgeOverlaySet {
+  // Smooth organic rounded meadow wave (avoids harsh triangular teeth)
+  const wave = [2, 3, 3, 4, 4, 3, 2, 2, 3, 4, 5, 4, 3, 2, 2, 3, 4, 4, 3, 2, 2, 3, 3, 4, 4, 3, 2, 2, 3, 4, 3, 2];
+
+  const plot = (ctx: CanvasRenderingContext2D, dir: 'n' | 's' | 'e' | 'w', i: number, k: number, col: string) => {
+    if (k < 0 || k > 31) return;
+    if (dir === 'n') px(ctx, i, k, col);
+    else if (dir === 's') px(ctx, i, 31 - k, col);
+    else if (dir === 'w') px(ctx, k, i, col);
+    else px(ctx, 31 - k, i, col);
+  };
+
   const makeSide = (dir: 'n' | 's' | 'e' | 'w') =>
-    makeCanvas(64, 64, (ctx) => {
-      for (let i = 0; i < 8; i++) {
-        const pos = Math.round(4 + i * 8 + (hash2d(i, depth, 809) % 3) - 1);
-        const reach = Math.max(4, depth - 2 + (hash2d(i, depth, 811) % 6));
-        const spread = 6 + (hash2d(i, depth, 821) % 4);
-        const drawLobe = (cx: number, cy: number, rx: number, ry: number) => {
-          fillPixelEllipse(ctx, cx, cy + 2, rx, ry, shadowCol);
-          fillPixelEllipse(ctx, cx, cy, rx, ry, darkCol);
-          fillPixelEllipse(ctx, cx, cy - 1, Math.max(2, rx - 1), Math.max(2, ry - 1), fillCol);
-          if (rx >= 4) fillPixelEllipse(ctx, cx - 1, cy - 2, Math.max(2, rx - 3), Math.max(1, ry - 3), hiCol);
-        };
-        if (dir === 'n') drawLobe(pos, 1, spread, reach);
-        else if (dir === 's') drawLobe(pos, 63, spread, reach);
-        else if (dir === 'w') drawLobe(1, pos, reach, spread);
-        else drawLobe(63, pos, reach, spread);
+    makeCanvas(32, 32, (ctx) => {
+      for (let i = 0; i < 32; i++) {
+        const d = Math.max(1, wave[i] + depthBase - 3);
+        for (let k = 0; k <= d; k++) {
+          let col = outerColor;
+          if (k === d) col = lipShadow;
+          else if (k === d - 1) col = midColor;
+          else if (k === d - 2 && (i + k) % 3 === 0) col = brightColor;
+          else if ((i * 5 + k) % 11 === 0) col = midColor;
+          plot(ctx, dir, i, k, col);
+        }
+        // Subtle 1px overhanging meadow blade tips on crest peaks for organic blending
+        if (bladeTip && wave[i] >= 4 && i % 4 === 2) {
+          plot(ctx, dir, i, d, bladeTip);
+          plot(ctx, dir, i, d + 1, lipShadow);
+        }
       }
     });
 
   const makeCorner = (cx: number, cy: number) =>
-    makeCanvas(64, 64, (ctx) => {
-      fillPixelEllipse(ctx, cx, cy + 2, depth + 2, depth + 2, shadowCol);
-      fillPixelEllipse(ctx, cx, cy, depth + 1, depth + 1, darkCol);
-      fillPixelEllipse(ctx, cx, cy, Math.max(3, depth - 1), Math.max(3, depth - 1), fillCol);
+    makeCanvas(32, 32, (ctx) => {
+      const r = depthBase + 1.5;
+      for (let y = 0; y < 32; y++) {
+        for (let x = 0; x < 32; x++) {
+          const dist = Math.hypot(x - cx, y - cy);
+          if (dist <= r) {
+            const col =
+              dist >= r - 0.9
+                ? lipShadow
+                : dist >= r - 1.9
+                  ? midColor
+                  : (x + y) % 5 === 0
+                    ? brightColor
+                    : outerColor;
+            px(ctx, x, y, col);
+          }
+        }
+      }
     });
 
   return {
@@ -583,30 +963,141 @@ function buildOrganicEdges64(
     s: makeSide('s'),
     e: makeSide('e'),
     w: makeSide('w'),
-    nw: makeCorner(2, 2),
-    ne: makeCorner(62, 2),
-    sw: makeCorner(2, 62),
-    se: makeCorner(62, 62)
+    nw: makeCorner(0, 0),
+    ne: makeCorner(31, 0),
+    sw: makeCorner(0, 31),
+    se: makeCorner(31, 31)
   };
 }
 
+function buildSandVariants(): HTMLCanvasElement[] {
+  const variants: HTMLCanvasElement[] = [];
+  const swells: Array<Array<[number, number, number, number, string]>> = [
+    [
+      [11, 10, 9, 4, '#e3be7a'],
+      [22, 22, 8, 4, '#c99d59']
+    ],
+    [
+      [20, 11, 8, 4, '#e3be7a'],
+      [10, 21, 9, 4, '#c99d59']
+    ],
+    [
+      [13, 19, 9, 4, '#e3be7a'],
+      [21, 9, 7, 4, '#c99d59']
+    ],
+    [
+      [17, 14, 8, 4, '#e3be7a'],
+      [9, 24, 7, 3, '#c99d59']
+    ]
+  ];
+
+  for (let v = 0; v < 4; v++) {
+    variants.push(
+      makeCanvas(32, 32, (ctx) => {
+        // Warm golden desert sand base (zero 2x2 static)
+        px(ctx, 0, 0, '#d9b16c', 32, 32);
+        for (const [cx, cy, rx, ry, col] of swells[v]) {
+          fillPixelEllipse(ctx, cx, cy, rx, ry, col);
+        }
+        // Subtle wind-swept dune ripple crests
+        const ry1 = 6 + ((v * 5) % 13);
+        const ry2 = 20 + ((v * 3) % 8);
+        px(ctx, 4 + v * 2, ry1, '#f0d397', 11, 1);
+        px(ctx, 5 + v * 2, ry1 + 1, '#ba8c4a', 9, 1);
+        px(ctx, 15 - v * 2, ry2, '#f0d397', 10, 1);
+        px(ctx, 16 - v * 2, ry2 + 1, '#ba8c4a', 8, 1);
+        // Sculpted warm desert pebbles on variant 2
+        if (v === 2) {
+          px(ctx, 22, 11, '#7d5628', 3, 2);
+          px(ctx, 22, 11, '#b88c52', 2, 1);
+          px(ctx, 22, 10, '#e3be7a', 1, 1);
+          px(ctx, 8, 25, '#7d5628', 2, 2);
+          px(ctx, 8, 25, '#c29457', 1, 1);
+        }
+      })
+    );
+  }
+  return variants;
+}
+
+function buildSnowVariants(): HTMLCanvasElement[] {
+  const variants: HTMLCanvasElement[] = [];
+  for (let v = 0; v < 4; v++) {
+    variants.push(
+      makeCanvas(32, 32, (ctx) => {
+        // Calm alpine powder snow with smooth sculpted drifts (zero 2x2 static)
+        px(ctx, 0, 0, '#deedf8', 32, 32);
+        fillPixelEllipse(ctx, 10 + v * 3, 11 + v * 2, 8, 4, '#eef7fd');
+        fillPixelEllipse(ctx, 22 - v * 2, 22 - v, 7, 4, '#cadff0');
+        const dy = 8 + ((v * 6) % 13);
+        px(ctx, 4 + v, dy, '#ffffff', 11, 1);
+        px(ctx, 5 + v, dy + 1, '#b8d1e6', 10, 1);
+        px(ctx, 17 - v, ((dy + 13) % 24) + 3, '#ffffff', 9, 1);
+        // Crisp 1px frost crystal glints
+        px(ctx, 24, 6 + v * 4, '#ffffff', 1, 1);
+        px(ctx, 7, 23 - v * 2, '#99d5f5', 1, 1);
+      })
+    );
+  }
+  return variants;
+}
+
+function buildIceVariants(): HTMLCanvasElement[] {
+  const variants: HTMLCanvasElement[] = [];
+  for (let v = 0; v < 3; v++) {
+    variants.push(
+      makeCanvas(32, 32, (ctx) => {
+        // Smooth translucent glacial lake ice
+        px(ctx, 0, 0, '#6fb8dc', 32, 32);
+        fillPixelEllipse(ctx, 12 + v * 4, 14, 9, 5, '#82c8ea');
+        fillPixelEllipse(ctx, 22 - v * 3, 24, 8, 4, '#5ba3c9');
+        // Diagonal crystalline sheen streaks
+        for (let i = 0; i < 8; i++) {
+          px(ctx, 4 + i + v * 3, 6 + i, '#def5ff', 2, 1);
+          px(ctx, 16 + i - v * 2, 18 + i, '#bde8fd', 2, 1);
+        }
+        // Hairline glacial fracture on variant 1
+        if (v === 1) {
+          px(ctx, 12, 10, '#3e7da3', 1, 5);
+          px(ctx, 13, 14, '#3e7da3', 4, 1);
+          px(ctx, 16, 15, '#e6f9ff', 1, 3);
+        }
+      })
+    );
+  }
+  return variants;
+}
+
 export function buildTileAtlas(): TileAtlas {
-  const grass = buildGrassVariants();
-  const path = buildDirtVariants();
-  const stone = buildStoneVariants();
-  const waterFrames = buildWaterFrames();
-  const bridge = buildBridgeVariants();
-  const fountainFrames = buildFountainFrames();
-  const wall = buildDungeonWallVariants();
-  const cliff = buildCliffVariants();
-  const cliffWest = buildVerticalCliffVariants('west');
-  const cliffEast = buildVerticalCliffVariants('east');
-  const crypt = buildCryptVariants();
-  const sanctum = buildSanctumVariants();
-  const lava = buildLavaVariants();
-  const sand = buildSandVariants();
-  const snow = buildSnowVariants();
-  const ice = buildIceVariants();
+  const hdList = (list: HTMLCanvasElement[], kind: Parameters<typeof upgradeTileTo64HD>[1]): HTMLCanvasElement[] =>
+    list.map((c, idx) => upgradeTileTo64HD(c, kind, idx));
+  const hdEdges = (e: EdgeOverlaySet): EdgeOverlaySet => ({
+    n: upgradeTileTo64HD(e.n, 'edge', 1),
+    s: upgradeTileTo64HD(e.s, 'edge', 2),
+    e: upgradeTileTo64HD(e.e, 'edge', 3),
+    w: upgradeTileTo64HD(e.w, 'edge', 4),
+    nw: upgradeTileTo64HD(e.nw, 'edge', 5),
+    ne: upgradeTileTo64HD(e.ne, 'edge', 6),
+    sw: upgradeTileTo64HD(e.sw, 'edge', 7),
+    se: upgradeTileTo64HD(e.se, 'edge', 8)
+  });
+
+  const grass = hdList(buildGrassVariants(), 'grass');
+  const path = hdList(buildDirtVariants(), 'path');
+  const stone = hdList(buildStoneVariants(), 'stone');
+  const waterFrames = hdList(buildWaterFrames(), 'water');
+  const bridge = hdList(buildBridgeVariants(), 'generic');
+  const fountainFrames = hdList(buildFountainFrames(), 'fountain');
+  const wall = hdList(buildDungeonWallVariants(), 'stone');
+  const cliff = hdList(buildCliffVariants(), 'stone');
+  const cliffWest = hdList(buildVerticalCliffVariants('west'), 'stone');
+  const cliffEast = hdList(buildVerticalCliffVariants('east'), 'stone');
+  const crypt = hdList(buildCryptVariants(), 'stone');
+  const sanctum = hdList(buildSanctumVariants(), 'stone');
+  const lava = hdList(buildLavaVariants(), 'generic');
+  const sand = hdList(buildSandVariants(), 'path');
+  const snow = hdList(buildSnowVariants(), 'generic');
+  const ice = hdList(buildIceVariants(), 'water');
   const treeCanopies = buildTreeCanopies();
 
   const variants = new Map<TileType, HTMLCanvasElement[]>([
@@ -615,7 +1106,7 @@ export function buildTileAtlas(): TileAtlas {
     ['stone', stone],
     ['water', waterFrames],
     ['bridge', bridge],
-    ['tree', grass],
+    ['tree', grass], // Base ground under tree is grass; towering 88x112 HD canopy draws in Y-sorted scenery layer!
     ['wall', wall],
     ['cliff', cliff],
     ['floor_crypt', crypt],
@@ -627,10 +1118,11 @@ export function buildTileAtlas(): TileAtlas {
     ['ice', ice]
   ]);
 
-  const grassOverDirt = buildOrganicEdges64('#4f802f', '#3b6321', '#699e3c', 'rgba(60, 40, 22, 0.28)', 9);
-  const grassOverStone = buildOrganicEdges64('#4f802f', '#3b6321', '#679c3a', 'rgba(38, 34, 29, 0.28)', 8);
-  const dirtOverStone = buildOrganicEdges64('#966d46', '#7a5634', '#ad8157', 'rgba(48, 42, 36, 0.25)', 7);
-  const bankOverWater = buildOrganicEdges64('#785231', '#54371e', '#4f802f', 'rgba(18, 52, 76, 0.38)', 9);
+  // Soft natural transitions using matching calm meadow green, warm packed earth, and stone mortar tones
+  const grassOverDirt = hdEdges(buildScallopedEdges('#4e7d2e', '#3b6321', '#699e3c', '#634126', 3, '#588c31'));
+  const grassOverStone = hdEdges(buildScallopedEdges('#4e7d2e', '#3b6321', '#679c3a', '#403932', 2, '#558730'));
+  const dirtOverStone = hdEdges(buildScallopedEdges('#8c623e', '#785233', '#9c7049', '#574f46', 2));
+  const bankOverWater = hdEdges(buildScallopedEdges('#6e4a2c', '#4f321c', '#4e7d2e', '#1a4261', 3));
 
   return {
     variants,

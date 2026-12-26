@@ -6,8 +6,8 @@ import {
 } from '@lutik/shared';
 import { applyPixelOutline, fillPixelEllipse, hash2d, makeCanvas, px } from './pixelArt';
 import { buildUniqueBuildings } from './buildingSprites';
+import { upgradeOutlinedSpriteHD } from './hdPixelPipeline';
 import { registerStorytellingProps } from './storytellingPropSprites';
-import { scale2xPixelArt } from './upgrade64Helpers';
 
 export { INTERIOR_PROPS, VALENHOLD_PROPS, type PropKind, type WorldPropPlacement };
 
@@ -2173,14 +2173,14 @@ function buildBoatSail(): HTMLCanvasElement {
 
 export function buildSceneryAtlas(): SceneryAtlas {
   const rawProps = buildProps();
-  const upgradedProps = new Map<PropKind, HTMLCanvasElement>();
+  const hdProps = new Map<PropKind, HTMLCanvasElement>();
   for (const [kind, canvas] of rawProps.entries()) {
-    upgradedProps.set(kind, scale2xPixelArt(canvas));
+    hdProps.set(kind, upgradeOutlinedSpriteHD(canvas, '#1c140f', 0.7));
   }
   return {
     buildings: buildUniqueBuildings(),
-    brazierFrames: buildBrazierFrames().map((f) => scale2xPixelArt(f)),
-    props: upgradedProps,
+    brazierFrames: buildBrazierFrames().map((f) => upgradeOutlinedSpriteHD(f, '#1c140f', 0.7)),
+    props: hdProps,
     boatHull: buildBoatHull(),
     boatSail: buildBoatSail()
   };

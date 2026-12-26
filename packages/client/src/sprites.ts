@@ -1,9 +1,8 @@
 import type { ClassId, TileType } from '@lutik/shared';
+import { upgradeOutlinedSpriteHD } from './hdPixelPipeline';
 import { applyPixelOutline, fillPixelEllipse, makeCanvas, px } from './pixelArt';
-import { drawNpc64 } from './npcSprites64';
 import { buildSceneryAtlas, type SceneryAtlas } from './scenery';
 import { buildTileAtlas, type TileAtlas } from './tiles';
-import { scale2xPixelArt, upgradeMonsterAtlasTo64 } from './upgrade64Helpers';
 
 type WalkPose = 'idle' | 'strideL' | 'pass' | 'strideR';
 
@@ -1462,7 +1461,7 @@ export function renderNpcSprite48(role: NpcSpriteRole, pose: NpcPose = 'idle0'):
   const key = `${role}:${pose}`;
   const cached = standaloneNpcSpriteCache.get(key);
   if (cached) return cached;
-  const sprite = drawNpc64(role, pose);
+  const sprite = upgradeOutlinedSpriteHD(drawNpc48(role, pose), '#1c140f', 0.8);
   standaloneNpcSpriteCache.set(key, sprite);
   return sprite;
 }
@@ -4707,7 +4706,7 @@ export class SpriteAtlas {
     for (const role of npcRoles) {
       const baseKey = `npc_${role}`;
       for (const pose of npcPoses) {
-        const canvas = drawNpc64(role, pose);
+        const canvas = upgradeOutlinedSpriteHD(drawNpc48(role, pose), '#1c140f', 0.8);
         if (pose === 'idle0') {
           this._npcs.set(baseKey, canvas);
         }
@@ -4715,7 +4714,12 @@ export class SpriteAtlas {
       }
     }
 
-    this._monsters = upgradeMonsterAtlasTo64(buildMonsters32());
+    const rawMonsters = buildMonsters32();
+    const hdMonsters = new Map<string, HTMLCanvasElement>();
+    for (const [key, spriteCanvas] of rawMonsters.entries()) {
+      hdMonsters.set(key, upgradeOutlinedSpriteHD(spriteCanvas, '#1c140f', 0.78));
+    }
+    this._monsters = hdMonsters;
     for (const [key, spriteCanvas] of this._monsters.entries()) {
       const flash = makeCanvas(spriteCanvas.width, spriteCanvas.height, (ctx) => {
         ctx.drawImage(spriteCanvas, 0, 0);
@@ -4726,10 +4730,10 @@ export class SpriteAtlas {
       this._monsterHitFlashes.set(key, flash);
     }
     const rawObjects = buildObjects32();
-    const upgradedObjects = new Map<string, HTMLCanvasElement>();
-    for (const [k, objCanvas] of rawObjects.entries()) {
-      upgradedObjects.set(k, scale2xPixelArt(objCanvas));
+    const hdObjects = new Map<string, HTMLCanvasElement>();
+    for (const [key, objCanvas] of rawObjects.entries()) {
+      hdObjects.set(key, upgradeOutlinedSpriteHD(objCanvas, '#1c140f', 0.72));
     }
-    this._objects = upgradedObjects;
+    this._objects = hdObjects;
   }
 }

@@ -1,6 +1,7 @@
 import type { EmoteId, MountId } from '@lutik/shared';
 import type { SpriteView5 } from './directionalFacing';
 import { buildDirectionalMountRows, type MountStrideFrame } from './mountDirectionalSprites';
+import { upgradeSpriteHD } from './hdPixelPipeline';
 import { applyPixelOutline, bakeSprite, type Palette } from './pixelArt';
 
 export type MountSpriteView = SpriteView5;
@@ -1322,8 +1323,8 @@ export function getMountSpriteCanvas(
   if (existing) return existing;
   const spec = MOUNT_SPRITE_SPECS[mountId] ?? MOUNT_SPRITE_SPECS.meadow_pony;
   const rows = getMountFrameRows(mountId, frameIdx, view);
-  const canvas = bakeSprite(rows, spec.palette);
-  applyPixelOutline(canvas, '#140f0c');
+  const rawCanvas = bakeSprite(rows, spec.palette);
+  const canvas = upgradeSpriteHD(rawCanvas, '#140f0c', false, 0.82);
   mountCanvasCache.set(key, canvas);
   return canvas;
 }

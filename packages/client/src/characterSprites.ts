@@ -1,8 +1,8 @@
 import type { CharacterCosmetics, ClassId, EquipmentMap, EquippedAppearance } from '@lutik/shared';
 import { aimDegToView5, type SpriteView5 } from './directionalFacing';
 import { getFishingToolPalette } from './fishingAnimation';
-import { applyPixelOutline, makeCanvas, px } from './pixelArt';
-import { CHAR64_BODY_SIZE, CHAR64_PAD, renderHero64Canvas } from './characterSprites64';
+import { upgradeSpriteHD } from './hdPixelPipeline';
+import { makeCanvas, px } from './pixelArt';
 
 export type CharacterPose =
   | 'idle'
@@ -383,11 +383,14 @@ function computeBowOrbit(cx: number, cy: number, aimDeg: number): { bowX: number
   };
 }
 
-export const CHARACTER_SPRITE_BODY_SIZE = CHAR64_BODY_SIZE;
-export const CHARACTER_SPRITE_PAD = CHAR64_PAD;
-export const CHARACTER_SPRITE_SIZE = CHARACTER_SPRITE_BODY_SIZE + CHARACTER_SPRITE_PAD * 2;
-const SPRITE_MIN_COORD = -CHARACTER_SPRITE_PAD + 2;
-const SPRITE_MAX_COORD = CHARACTER_SPRITE_BODY_SIZE + CHARACTER_SPRITE_PAD - 3;
+const RAW_CHARACTER_BODY_SIZE = 48;
+const RAW_CHARACTER_PAD = 24;
+const RAW_CHARACTER_SIZE = RAW_CHARACTER_BODY_SIZE + RAW_CHARACTER_PAD * 2;
+export const CHARACTER_SPRITE_BODY_SIZE = RAW_CHARACTER_BODY_SIZE * 2; // 96px HD body
+export const CHARACTER_SPRITE_PAD = RAW_CHARACTER_PAD * 2; // 48px HD pad
+export const CHARACTER_SPRITE_SIZE = CHARACTER_SPRITE_BODY_SIZE + CHARACTER_SPRITE_PAD * 2; // 192px HD canvas
+const SPRITE_MIN_COORD = -RAW_CHARACTER_PAD + 2;
+const SPRITE_MAX_COORD = RAW_CHARACTER_BODY_SIZE + RAW_CHARACTER_PAD - 3;
 
 /** Crisp 8-frame articulated hero walk cycle (Contact -> Down -> Pass -> High x Left/Right) with zero horizontal waddle. */
 export const PLAYER_WALK_POSES: readonly CharacterPose[] = [
@@ -6733,7 +6736,7 @@ export function getBackToolGeometry(
 
 const characterSpriteCache = new Map<string, HTMLCanvasElement>();
 const characterPortraitCache = new Map<string, HTMLCanvasElement>();
-const MAX_CHARACTER_CACHE = 4200;
+const MAX_CHARACTER_CACHE = 400;
 
 /**
  * Renders the hero on a padded 96x96 canvas (48x48 body box + 24px margin on all four sides)
@@ -6768,7 +6771,7 @@ export function getFullCharacterSprite(
     isPropSkilling ||
     (isFishing && !isHoldingFishingPoleInSlot) ||
     (!isFishing && !isSkilling && weaponsSheathed && !pm.isAttackPose && pose !== 'block' && !effAiming);
-  const key = `v64|${classId}|${pose}|${effAimDeg ?? 'none'}|${effAiming ? 1 : 0}|${isBackGearSheathed ? 1 : 0}|${eq.weapon ?? ''}|${eq.offhand ?? ''}|${eq.armor ?? ''}|${eq.helm ?? ''}|${eq.eyewear ?? ''}|${eq.boots ?? ''}|${eq.ring ?? ''}|${eq.cape ?? ''}|${eq.gloves ?? ''}|${eq.amulet ?? ''}|${cosmetics?.hairStyle ?? ''}|${cosmetics?.hairColor ?? ''}|${cosmetics?.cloakTint ?? ''}`;
+  const key = `v29|${classId}|${pose}|${effAimDeg ?? 'none'}|${effAiming ? 1 : 0}|${isBackGearSheathed ? 1 : 0}|${eq.weapon ?? ''}|${eq.offhand ?? ''}|${eq.armor ?? ''}|${eq.helm ?? ''}|${eq.eyewear ?? ''}|${eq.boots ?? ''}|${eq.ring ?? ''}|${eq.cape ?? ''}|${eq.gloves ?? ''}|${eq.amulet ?? ''}|${cosmetics?.hairStyle ?? ''}|${cosmetics?.hairColor ?? ''}|${cosmetics?.cloakTint ?? ''}`;
   const cached = characterSpriteCache.get(key);
   if (cached) {
     // True LRU promotion so hot directional walk frames stay resident on mobile RAM budgets
@@ -6777,25 +6780,195 @@ export function getFullCharacterSprite(
     return cached;
   }
 
-  const outlined = renderHero64Canvas({
-    classId,
-    pose,
-    eq,
-    cosmetics,
-    view: pm.view ?? (pm.isBackView ? 'up' : 'side'),
-    weaponAngleDeg: pm.weaponAngleDeg,
-    isAttackPose: pm.isAttackPose,
-    isAimingWeapon: effAiming,
-    isBackGearSheathed,
-    dip: pm.dip,
-    shiftX: pm.shiftX,
-    twist: pm.twist,
-    capeFlare: pm.capeFlare,
-    isTwoHand: pm.isTwoHand,
-    isKneel: pm.isKneel,
-    isLeap: pm.isLeap
+  // Match Valenhold's warm dark-brown pixel outline (#1c140f) so heroes blend seamlessly with the world
+  const outlineColor = '#1c140f';
+  const isMageRobe = isFloatingMageRobe(classId, eq.armor);
+  const isBowHero = Boolean(
+    !isFishing &&
+      !isSkilling &&
+      ((eq.weapon && (eq.weapon.includes('bow') || eq.weapon.includes('recurve'))) ||
+        (classId === 'ranger' && (!eq.weapon || eq.weapon.includes('slingshot'))))
+  );
+  const style = getArmorStyle(classId, eq.armor, eq.gloves, outlineColor);
+  const magicColor =
+    eq.weapon && (eq.weapon.includes('ember') || eq.weapon.includes('flame') || eq.weapon.includes('cinder') || eq.weapon.includes('caldera') || eq.weapon.includes('solar'))
+      ? '#fb923c'
+      : eq.weapon && (eq.weapon.includes('lich') || eq.weapon.includes('void'))
+        ? '#c084fc'
+        : '#7dd3fc';
+  const isRearBackPass = pm.isBackView || Boolean(pm.isBackDiag);
+  const isForegroundMageCastArm =
+    !pm.isBackView &&
+    (pose === 'mage_gather' ||
+      pose === 'mage_cast_l' ||
+      pose === 'mage_burst_cast' ||
+      pose === 'fish_draw_rod' ||
+      pose === 'fish_bait' ||
+      pose === 'fish_wait' ||
+      pose === 'fish_reel_a' ||
+      pose === 'fish_reel_b' ||
+      pose === 'fish_reel_brace' ||
+      pose === 'fish_catch_hold' ||
+      pose === 'fish_bag_stow' ||
+      pose === 'skill_chop_hit' ||
+      pose === 'skill_mine_strike' ||
+      pose.startsWith('skill_cook_') ||
+      pose.startsWith('skill_smith_') ||
+      pose === 'skill_forage_kneel' ||
+      pose === 'skill_forage_snip' ||
+      pose === 'skill_brew_stir_a' ||
+      pose === 'skill_brew_stir_b' ||
+      pose === 'skill_rune_channel' ||
+      pose === 'skill_rune_pulse');
+
+  const canvas = makeCanvas(RAW_CHARACTER_SIZE, RAW_CHARACTER_SIZE, (ctx) => {
+    ctx.save();
+    ctx.translate(RAW_CHARACTER_PAD, RAW_CHARACTER_PAD);
+
+    const cx = 23 + pm.shiftX;
+    const cy = (isMageRobe ? 20 : 21) + pm.dip;
+    const shFX = cx + 5 + (pm.twist > 0 ? 1 : 0);
+    const shBX = cx - 6;
+    const shY = cy + 1;
+    const swordBob =
+      pose === 'strideL' || pose === 'downL'
+        ? -1
+        : pose === 'strideR' || pose === 'downR'
+          ? 1
+          : 0;
+
+    // 0. Paladin Lv.30 Divine Sanctuary — Unfurled Golden Seraph Wings behind shoulders!
+    if (pose === 'sanctuary_wings') {
+      for (const side of [-1, 1]) {
+        const wx = cx + side * 6;
+        // Upper sweeping gold wing arch
+        px(ctx, wx + (side < 0 ? -16 : 0), cy - 11, '#eab308', 16, 4);
+        px(ctx, wx + (side < 0 ? -15 : 1), cy - 10, '#fef08a', 14, 2);
+        px(ctx, wx + (side < 0 ? -18 : 2), cy - 13, '#ffffff', 11, 2);
+        // Mid feather pinion tier
+        px(ctx, wx + (side < 0 ? -14 : 0), cy - 7, '#f59e0b', 14, 4);
+        px(ctx, wx + (side < 0 ? -13 : 1), cy - 6, '#fef9c3', 12, 2);
+        // Lower trailing golden plumes
+        px(ctx, wx + (side < 0 ? -10 : 0), cy - 3, '#d97706', 10, 4);
+        px(ctx, wx + (side < 0 ? -9 : 1), cy - 2, '#fde68a', 8, 2);
+        px(ctx, wx + (side < 0 ? -7 : 1), cy + 1, '#fef08a', 6, 2);
+      }
+    }
+
+    // 0b. Berserker Lv.30 Frenzy — Flaring crimson-ember rage wisps behind shoulders!
+    if (pose === 'frenzy_roar') {
+      px(ctx, cx - 14, cy - 8, '#b91c1c', 4, 12);
+      px(ctx, cx + 10, cy - 8, '#b91c1c', 4, 12);
+      px(ctx, cx - 12, cy - 11, '#ef4444', 3, 9);
+      px(ctx, cx + 9, cy - 11, '#ef4444', 3, 9);
+      px(ctx, cx - 11, cy - 13, '#f97316', 2, 5);
+      px(ctx, cx + 9, cy - 13, '#f97316', 2, 5);
+      px(ctx, cx - 1, cy - 17, '#ef4444', 3, 5);
+      px(ctx, cx, cy - 19, '#fde047', 1, 4);
+    }
+
+    // 1. Cape & Arrow Quiver behind body (front/side/SE/SW views)
+    drawCapeAndQuiverBehind(ctx, classId, pose, cx, cy, eq.cape, eq.armor, eq.weapon, cosmetics?.cloakTint, outlineColor, false, effAimDeg);
+
+    // 1b. Back-sheathed weapon behind torso/shoulders (East/West, SE/SW, and South views!)
+    if (isBackGearSheathed && !isRearBackPass) {
+      drawSheathedBackWeapon(ctx, pose, cx, cy, eq.weapon, outlineColor, effAimDeg);
+    }
+
+    // 2. Shield slung on back (when viewing from front/side/SE/SW)
+    if (!isRearBackPass) {
+      drawOffhandShield(ctx, pose, cx, cy, eq.offhand, outlineColor, true, effAimDeg, isBackGearSheathed);
+    }
+
+    // 3. Back arm behind torso (for walks, sword recoil, and sky-channeling)
+    if (!isForegroundMageCastArm) {
+      drawBackArm(ctx, pose, shBX, shY, style, isBowHero, magicColor, effAimDeg, effAiming, isBackGearSheathed);
+    }
+
+    // 4. Optional behind-torso weapon arm (for Forehand Wind-Up & Aegis Draw coil!)
+    let hand = { hx: shFX + 7, hy: shY + 5 };
+    if (pm.armBehind && !isBackGearSheathed) {
+      hand = drawFrontWeaponArm(ctx, pose, shFX, shY, style, isBowHero, swordBob, effAimDeg, cx, cy, effAiming, false);
+      if (!isFishing && !isPropSkilling) {
+        drawWeapon(ctx, pose, hand.hx, hand.hy, cx, cy, eq.weapon, eq.ring, outlineColor, effAimDeg, effAiming);
+      }
+    }
+
+    // 5. Defined Articulated Legs & Boots (or floating Mage Robe hem)
+    drawLegsAndBoots(ctx, classId, pose, cx, cy, eq.armor, eq.boots, outlineColor, effAimDeg, effAiming);
+
+    // 6. Sculpted Torso + Belt + Tassets + Amulet
+    drawTorso(ctx, classId, pose, cx, cy, eq.armor, eq.amulet, outlineColor, effAimDeg);
+
+    // 7. Back Pauldron over rear shoulder joint
+    drawPauldron(ctx, shBX - 2, shY - 2, style, false);
+
+    // 8. Defined Head / Helm / Hat / Hood / Hair + Eyewear Overlay
+    drawHeadAndHelm(ctx, classId, pose, cx, cy, eq.armor, eq.helm, cosmetics, outlineColor, effAimDeg);
+    drawEyewearOverlay(ctx, pose, cx, cy, eq.eyewear, effAimDeg);
+
+    // 9. Back-view & 3/4-Back Cape & Quiver (North & NE/NW walking & attacks!)
+    if (isRearBackPass) {
+      drawCapeAndQuiverBehind(ctx, classId, pose, cx, cy, eq.cape, eq.armor, eq.weapon, cosmetics?.cloakTint, outlineColor, true, effAimDeg);
+    }
+
+    // 10. Offhand Shield or Floating Grimoire in front/side guard (hidden automatically when sheathed on back!)
+    drawOffhandShield(ctx, pose, cx, cy, eq.offhand, outlineColor, false, effAimDeg, isBackGearSheathed);
+
+    // 10a. Paladin Lv.34 Purify fallback Sun-Mirror Disc when no offhand shield is equipped!
+    if (pose === 'purify_lift' && !eq.offhand) {
+      const ox = cx;
+      const oy = cy - 14;
+      px(ctx, ox - 8, oy - 3, outlineColor, 16, 6);
+      px(ctx, ox - 7, oy - 2, '#facc15', 14, 4);
+      px(ctx, ox - 5, oy - 1, '#fef9c3', 10, 2);
+      px(ctx, ox - 3, oy - 1, '#ffffff', 6, 2);
+      px(ctx, ox - 11, oy, '#fef08a', 3, 1);
+      px(ctx, ox + 8, oy, '#fef08a', 3, 1);
+      px(ctx, ox, oy - 6, '#ffffff', 1, 3);
+    }
+
+    // 10b. Foreground spell-weaving, two-hand fishing, or skilling offhand arm (drawn over chest/shoulder!)
+    if (isForegroundMageCastArm) {
+      drawBackArm(ctx, pose, shBX, shY, style, isBowHero, magicColor, effAimDeg, effAiming, isBackGearSheathed);
+    }
+
+    // 11. Front Weapon Arm + Weapon or Skilling Prop
+    if (!pm.armBehind || isBackGearSheathed) {
+      hand = drawFrontWeaponArm(ctx, pose, shFX, shY, style, isBowHero, swordBob, effAimDeg, cx, cy, effAiming, isBackGearSheathed);
+      if (!isBackGearSheathed && !isFishing && !isPropSkilling) {
+        drawWeapon(ctx, pose, hand.hx, hand.hy, cx, cy, eq.weapon, eq.ring, outlineColor, effAimDeg, effAiming);
+      }
+      if (isPropSkilling) {
+        const skA = getSkillingHandAnchor(pose);
+        drawSkillingProp(ctx, pose, hand.hx, hand.hy, Math.round(skA.offHx), Math.round(skA.offHy), outlineColor);
+      }
+    }
+
+    // 12. Bowman Foreground Drawing Arm (on top of bowstring so 360° draw, hold & release pop!)
+    if (
+      !isBackGearSheathed &&
+      isBowHero &&
+      (pose === 'bow_draw' || pose === 'bow_release' || pose === 'focus_stance' || (effAiming && effAimDeg !== null))
+    ) {
+      drawBowDrawingArmForeground(ctx, pose, cx, cy, style, effAimDeg);
+    }
+
+    // 13. Front Pauldron capping the weapon shoulder cleanly!
+    drawPauldron(ctx, shFX - 2, shY - 2, style, true);
+
+    // 13b. Back-view & 3/4-Back Sheathed Weapon/Tool & Heraldic Shield layered cleanly OVER the back!
+    if (isRearBackPass) {
+      if (isBackGearSheathed) {
+        drawSheathedBackWeapon(ctx, pose, cx, cy, eq.weapon, outlineColor, effAimDeg);
+      }
+      drawOffhandShield(ctx, pose, cx, cy, eq.offhand, outlineColor, true, effAimDeg, isBackGearSheathed);
+    }
+
+    ctx.restore();
   });
 
+  const outlined = upgradeSpriteHD(canvas, outlineColor, false, 0.9);
   if (characterSpriteCache.size >= MAX_CHARACTER_CACHE) {
     const oldest = characterSpriteCache.keys().next().value;
     if (oldest) characterSpriteCache.delete(oldest);

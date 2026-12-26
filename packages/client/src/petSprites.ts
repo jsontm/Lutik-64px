@@ -5,7 +5,8 @@ import {
   type Facing8,
   type SpriteView5
 } from './directionalFacing';
-import { applyPixelOutline, bakeSprite, type Palette } from './pixelArt';
+import { upgradeSpriteHD } from './hdPixelPipeline';
+import { bakeSprite, type Palette } from './pixelArt';
 import { buildAllPetDiagonalFrames, type DiagonalPetFrames } from './petDiagonalSprites';
 import { buildAllPetDirectionalFrames, type DirectionalPetFrames } from './petDirectionalSprites';
 
@@ -1908,8 +1909,7 @@ export function getPetSpriteCanvas(
     const rawRows = getPetFrameRows(petId, pose, effectiveView);
     // Guarantee exact 24-char row cleanliness
     const cleanRows = rawRows.map((r) => (r.length === 24 ? r : r.padEnd(24, '.').slice(0, 24)));
-    cached = bakeSprite(cleanRows, spec.palette);
-    applyPixelOutline(cached, '#140f0c');
+    cached = upgradeSpriteHD(bakeSprite(cleanRows, spec.palette), '#140f0c', false, 0.85);
     petCanvasCache.set(key, cached);
   }
   return cached;
